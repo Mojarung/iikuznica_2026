@@ -105,6 +105,48 @@ async function stubService(page: Page, sourceEvidence = evidence,
   return { diagnosisRequests, confirmations, patchRequests };
 }
 
+test("на телефоне находит машину и выбирает нужную запись", async ({ page }) => {
+  await stubService(page);
+  const second = {
+    ...vehicle, vehicle_id: "A200BC98", garage_no: "Г-204",
+    make: "Урал", model: "Урал-4320", display_model: "Урал-4320", engine_model: "ЯМЗ-536",
+    latest: { ...vehicle.latest, session_id: "S-0010" },
+  };
+  const older = { ...sessions[1], session_id: "S-0007" };
+  await page.route("**/api/fleet", route => route.fulfill({
+    json: { counts: { normal: 0, attention: 2, quarantine: 0 }, vehicles: [vehicle, second] },
+  }));
+  await page.route("**/api/fleet/" + second.vehicle_id, route => route.fulfill({
+    json: { vehicle: second, sessions: [older, { ...sessions[0], ...second.latest }], tickets: [] },
+  }));
+  await page.route("**/api/dialogs", route => route.request().method() === "POST" ? route.fulfill({
+    json: { dialog_id: id, version: 1, ...route.request().postDataJSON(), messages: [], diagnosis: null, ticket: null },
+  }) : route.fallback());
+
+  await page.goto("/");
+  const picker = page.getByRole("dialog", { name: "Выбрать машину" });
+  await page.getByRole("button", { name: /Сменить машину: B418HK98/ }).click();
+  await expect(picker.getByRole("button", { name: /B418HK98/ })).toHaveAttribute("aria-current", "true");
+  await expect(picker).toHaveCSS("width", "360px");
+  const search = picker.getByRole("searchbox", { name: "Поиск машины" });
+  await search.fill("не найдено");
+  await expect(picker.getByRole("status")).toHaveText("Машины не найдены");
+  await search.fill("г 204");
+  await expect(picker.getByRole("listitem")).toHaveCount(1);
+  await picker.getByRole("button", { name: /A200BC98.*ЯМЗ-536/ }).click();
+  await expect(picker).toBeHidden();
+  await expect(page.getByRole("button", { name: /Сменить машину: A200BC98/ })).toBeFocused();
+
+  await page.getByRole("button", { name: /^Дата проверки/ }).click();
+  const checkPicker = page.getByRole("dialog", { name: "Выбрать проверку" });
+  await expect(checkPicker.getByRole("button", { name: /S-0010/ })).toHaveAttribute("aria-current", "true");
+  await checkPicker.getByRole("button", { name: /S-0007/ }).click();
+  await expect(checkPicker).toBeHidden();
+  const created = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/dialogs"));
+  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
+  expect((await created).postDataJSON()).toEqual({ vehicle_id: second.vehicle_id, session_id: older.session_id });
+});
+
 test("на телефоне открывает основание и возвращается к тому же диалогу", async ({ page }) => {
   const service = await stubService(page);
   await page.goto("/");
@@ -313,7 +355,7 @@ for (const delayed of ["restore", "create", "diagnose"] as const) {
       await page.getByRole("button", { name: "Парк" }).click();
       await page.getByRole("button", { name: /P456AT178/ }).click();
       await page.getByRole("button", { name: "Открыть последнюю проверку" }).click();
-      await expect(page.getByLabel("Машина", { exact: true })).toHaveValue("P456AT178");
+      await expect(page.getByRole("button", { name: "Сменить машину: P456AT178" })).toBeVisible();
       await expect(action).toBeEnabled({ timeout: 1200 });
       await action.click();
       await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
@@ -327,7 +369,7 @@ for (const delayed of ["restore", "create", "diagnose"] as const) {
     await expect(page.getByRole("button", { name: /236-3902150-Б/ })).toHaveCount(0);
     await page.reload();
     await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
-    await expect(page.getByLabel("Машина", { exact: true })).toHaveValue("P456AT178");
+    await expect(page.getByRole("button", { name: "Сменить машину: P456AT178" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Заявка на дефектовку" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /236-3902150-Б/ })).toHaveCount(0);
     await expect(page).not.toHaveURL(/#source=/);

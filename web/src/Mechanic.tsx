@@ -2,13 +2,13 @@ import { ChatHistory } from "./ChatHistory";
 import { Icon } from "./Icon";
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
-  api, ApiError, type Check, checkDate, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
+  api, ApiError, type Check, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
   confidenceMinimum, outcome, post, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
   type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 import { SourcePage } from "./SourcePage";
 import { SourcePreview } from "./SourcePreview";
-import { VehiclePhoto } from "./VehiclePhoto";
+import { MachinePicker } from "./MachinePicker";
 import { TicketPreview } from "./TicketPreview";
 import { ChatTurn, ChatWait } from "./ChatTurn";
 import "./mechanic.css";
@@ -79,7 +79,6 @@ export function Mechanic({ profile, vehicles, selection }: {
   const [sessions, setSessions] = useState<Check[]>([]);
   const [question, setQuestion] = useState("");
   const [outgoing, setOutgoing] = useState<string>();
-  const [showMachine, setShowMachine] = useState(false);
   const logPane = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
@@ -87,7 +86,6 @@ export function Mechanic({ profile, vehicles, selection }: {
     const pane = logPane.current;
     if (pane && follow.current) pane.scrollTop = pane.scrollHeight;
   }, [dialog?.dialog_id, dialog?.messages.length, dialog?.pending, outgoing]);
-  const [filter, setFilter] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(!selection && Boolean(sessionStorage.getItem(storageKey)));
@@ -279,9 +277,6 @@ export function Mechanic({ profile, vehicles, selection }: {
     else setLinkedSource(clearSourceLocation());
   }
 
-  const visibleVehicles = vehicles.filter(({ vehicle_id, garage_no }) =>
-    !filter.trim() || (vehicle_id + " " + garage_no).toLowerCase().includes(filter.toLowerCase().trim())
-      || vehicle_id === vehicleId);
   const visibleChecks = sessions.length ? sessions
     : context ? [context.latest] : [];
   const locked = restoring || busy;
@@ -289,48 +284,13 @@ export function Mechanic({ profile, vehicles, selection }: {
     <section className="garage" hidden={Boolean(source)} aria-label="Диалог диагностики">
       <div className="conversation-desk">
       <ChatHistory profile={profile} disabled={locked} currentId={dialog?.dialog_id} version={dialog?.version}
-        start={() => {choose(vehicleId, sessionId, true); setShowMachine(false); composer.current?.focus();}}
-        open={id => {choose(vehicleId, sessionId, true); setShowMachine(false); restore(id);}}/>
+        start={() => {choose(vehicleId, sessionId, true); composer.current?.focus();}}
+        open={id => {choose(vehicleId, sessionId, true); restore(id);}}/>
       <header className="thread-heading">
-        <div><h1>Чат с механиком</h1><p><span>{context?.engine_model}</span> · {vehicleId} · {sessionId}</p></div>
-        <button className="machine-toggle" aria-expanded={showMachine} aria-controls="thread-machine" onClick={() => setShowMachine(!showMachine)}><Icon name="fleet"/>{showMachine ? "Закрыть" : "Выбрать машину"}<Icon name="down"/></button>
+        <h1>Чат с механиком</h1>
+        <MachinePicker vehicles={vehicles} vehicle={context} vehicleId={vehicleId} sessionId={sessionId}
+          checks={visibleChecks} locked={locked} choose={choose}/>
       </header>
-      <aside className={"thread-machine" + (showMachine ? " is-open" : "")} id="thread-machine">
-        {context && <aside className="garage-poster" aria-label="Паспорт машины">
-          <VehiclePhoto model={context.model} engine={context.engine_model}/>
-          <div className="garage-passport">
-            <span className="garage-registration">{context.vehicle_id}</span>
-            <h2>{context.model || context.make}</h2>
-            <dl><div><dt>Двигатель</dt><dd>{context.engine_model}</dd></div>
-              <div><dt>Гаражный номер</dt><dd>{context.garage_no}</dd></div></dl>
-          </div>
-        </aside>}
-        <section className="garage-controls" aria-labelledby="context-title">
-          <header><h2 id="context-title">Выбор машины</h2>{sessionId && <span>{sessionId}</span>}</header>
-          <label className="garage-field">Поиск машины
-            <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)}
-              placeholder="Введите номер" disabled={locked}/>
-          </label>
-          <div className="garage-field"><label htmlFor="vehicle-select">Машина</label>
-            <select id="vehicle-select" value={vehicleId} disabled={locked || !vehicles.length} onChange={(event) => {
-              const selected = vehicles.find((vehicle) => vehicle.vehicle_id === event.target.value);
-              if (selected) choose(selected.vehicle_id, selected.latest.session_id);
-            }}>
-              {visibleVehicles.map((vehicle) => <option key={vehicle.vehicle_id} value={vehicle.vehicle_id}>
-                {vehicle.vehicle_id} · {vehicle.garage_no}
-              </option>)}
-            </select>
-          </div>
-          <div className="garage-field"><label htmlFor="check-select">Дата проверки</label>
-            <select id="check-select" value={sessionId} disabled={locked || !visibleChecks.length}
-              onChange={(event) => choose(vehicleId, event.target.value)}>
-              {visibleChecks.map((check) => <option key={check.session_id} value={check.session_id}>
-                {checkDate(check.checked_at)} · {check.session_id}
-              </option>)}
-            </select>
-          </div>
-        </section>
-      </aside>
       <section className="thread-room" aria-label="Чат с механиком">
         <div className="thread-scroll" ref={logPane} onScroll={event => {
           const p = event.currentTarget; follow.current = p.scrollHeight - p.scrollTop - p.clientHeight < 80;

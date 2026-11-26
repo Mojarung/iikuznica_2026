@@ -2,6 +2,7 @@ import { useReveal } from "./useReveal";
 import { Icon } from "./Icon";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { VehiclePhoto } from "./VehiclePhoto";
+import { normalize, searchFields } from "./vehicleSearch";
 import {
   api, categoryLabel, type Check, checkDate, type FleetSummary,
   outcome, post, type Profile, qualityLabel, scoreLabel, ticketStateLabel, urgencyLabel,
@@ -13,14 +14,6 @@ import "./fleet.css";
 
 const PAGE_SIZE = 12;
 const shortDate = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", timeZone: "Europe/Moscow" });
-
-function searchFields(v: Vehicle) {
-  return [v.vehicle_id, v.garage_no, v.make, v.model, v.engine_model].filter((s): s is string => Boolean(s));
-}
-
-function normalize(value: string) {
-  return value.toLocaleLowerCase("ru").replace(/[\s-]+/g, "");
-}
 
 function scoreSuggestion(value: string, query: string) {
   const text = normalize(value);
