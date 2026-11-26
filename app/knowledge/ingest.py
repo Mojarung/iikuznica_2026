@@ -149,10 +149,11 @@ def reviewed_evidence(manual, number, digest, lines):
     end = next((index for index in range(start, len(lines)) if proof.end in lines[index][0].casefold()), None)
     if end is None:
         return None
-    hit = evidence(manual, number, digest, proof.section, list(manual.engines), lines[start:end + 1],
+    hit = evidence(manual, number, digest, proof.section, list(proof.engine_scope or manual.engines), lines[start:end + 1],
                    f"reviewed-{metadata_digest(asdict(proof))}")
     return hit | {"verified": True, "quality": "image_verified", "answer_text": proof.answer,
-                  "fault_code": proof.fault_code}
+                  "fault_code": proof.fault_code, "topics": list(proof.topics),
+                  "bbox": proof.bbox or hit["bbox"]}
 
 
 def page_fragments(manual, page, number, digest, section="", use_ocr=False):

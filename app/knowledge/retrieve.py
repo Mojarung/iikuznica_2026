@@ -19,7 +19,7 @@ from redis import Redis
 from redis.exceptions import RedisError
 from snowballstemmer import stemmer
 
-from app.knowledge.catalog import MANUALS
+from app.knowledge.catalog import MANUALS, matches_reviewed_topic
 from app.knowledge.embeddings import MODEL_REVISION, vectors
 from app.knowledge.ingest import PdfDocument, archived_path, read_rows, sha256_file
 
@@ -92,7 +92,8 @@ def rank(hits, engine, question, limit=5):
         score = sum(idf[term] * (1 + math.log(tokens[term])) for term in found)
         ranked.append((score, hit))
     ranked.sort(key=lambda item: (-item[0], item[1]["manual_id"], item[1]["pdf_page"], item[1]["source_id"]))
-    return unique_pages((hit for _, hit in ranked), limit)
+    return unique_pages(sorted((hit for _, hit in ranked),
+                               key=lambda hit: not matches_reviewed_topic(hit, question)), limit)
 
 
 @lru_cache(maxsize=16)
@@ -154,7 +155,7 @@ class Knowledge:
         version = self._version(fleet_id, engine)
         if version is None:
             return []
-        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-2",
+        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-2-reviewed",
                        mode, limit, " ".join(question.casefold().split()))
         key = "manual-search:" + hashlib.sha256(json.dumps(key_context, ensure_ascii=False).encode()).hexdigest()
         try:
@@ -188,8 +189,11 @@ class Knowledge:
             ).points
         else:
             points = self.client.query_points(**params, query=sparse_query, using="words").points
-        hits = unique_pages((point.payload for point in points
-                             if point.payload and overlap(terms, point.payload)), limit)
+        candidates = (
+            point.payload for point in points if point.payload
+            and (matches_reviewed_topic(point.payload, question) or overlap(terms, point.payload))
+        )
+        hits = unique_pages(sorted(candidates, key=lambda hit: not matches_reviewed_topic(hit, question)), limit)
         try:
             self.cache.setex(key, 180 + int(key[-2:], 16) % 60, json.dumps(hits, ensure_ascii=False))
         except RedisError:
