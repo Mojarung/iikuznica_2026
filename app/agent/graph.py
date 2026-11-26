@@ -24,8 +24,8 @@ from app.integrations.ml import diagnose
 from app.knowledge.catalog import MANUALS, catalogue_scope_question
 from app.knowledge.norms import TechnicalNorm
 from app.knowledge.extract_norm import (
-    extract_fuel_rail_catalogue_reply, extract_norm_reply, extract_pump_delivery_reply, extract_spring_dimensions_reply,
-    extract_starter_specs_reply,
+    extract_fuel_rail_catalogue_reply, extract_norm_reply, extract_positioned_parts_reply, extract_pump_delivery_reply,
+    extract_spring_dimensions_reply, extract_starter_specs_reply, positioned_parts_request,
 )
 from app.knowledge.procedure import procedure_reply
 from app.knowledge.retrieve import descriptive_table_answer
@@ -213,13 +213,19 @@ class Agent:
             return {"reply": catalogue}
         reply = make_reply(state["engine"], candidates, question, automatic)
         parts = question_parts(question) if not automatic else []
-        if not automatic and (parts or not reply.get("subject")) and hasattr(self.knowledge, "page_passages"):
+        part_table = positioned_parts_request(question) if not automatic else None
+        if not automatic and (part_table or parts or not reply.get("subject")) and hasattr(self.knowledge, "page_passages"):
             try:
                 extra = self.knowledge.page_passages(state["fleet_id"], state["engine"], candidates)
                 candidates = list({hit["source_id"]: hit for hit in [*candidates, *extra]}.values())
             except Exception as exc:
                 log.warning("page_expansion_unavailable trace_id=%s error=%s", state.get("trace_id"),
                             type(exc).__name__)
+        if part_table:
+            table_reply = extract_positioned_parts_reply(state["engine"], question, candidates, part_table)
+            return {"reply": table_reply or {"kind": "evidence", "evidence": [], "text": (
+                "Не удалось подтвердить одновременно позиции, номера деталей и количества для этой операции. "
+                "Нужна таблица запасных частей в ремонтной карте указанной операции и модификации.")}}
         part_replies = self.answer_parts(state, parts, candidates, question, reply) if parts else []
         compound = combine_answers(part_replies)
         if compound and all(part_replies):

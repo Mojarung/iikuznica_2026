@@ -7,8 +7,8 @@ import pytest
 
 from app.knowledge.catalog import MANUALS, reviewed_passages
 from app.knowledge.extract_norm import (
-    extract_fuel_rail_catalogue_reply, extract_norm_reply, extract_pump_delivery_reply, extract_spring_dimensions_reply,
-    extract_starter_specs_reply,
+    extract_fuel_rail_catalogue_reply, extract_norm_reply, extract_positioned_parts_reply, extract_pump_delivery_reply,
+    extract_spring_dimensions_reply, extract_starter_specs_reply, positioned_parts_request,
 )
 from app.knowledge.ingest import EXTRACTOR, PdfDocument, page_fragments, pdf_lines, sha256_file, upper_heading
 
@@ -32,6 +32,22 @@ def test_exact_sentence_with_tolerance_and_its_line_span_are_preserved():
     assert reply and reply["text"].endswith(f"«{QUOTE}»")
     source, = reply["evidence"]
     assert source == hit | {"quote": QUOTE, "quoted_lines": [2, 3]}
+
+
+def test_positioned_parts_use_the_requested_operation_even_if_another_is_ranked_first():
+    table = "Таблица 4 Запасные части\nНаименование Обозначение/Код Количество Примечания\n"
+    removal = fragment("Снятие корпуса насоса\n" + table +
+                       "Прокладка корпуса (поз.6) 9000.1100011 3 шт\nПрокладка корпуса (поз.5) 9000.1100022 1 шт")
+    install = fragment("Установка корпуса насоса\n" + table +
+                       "Прокладка корпуса (поз.6) 9000.1100011 1 шт\nПрокладка корпуса (поз.5) 9000.1100022 3 шт",
+                       pdf_page=93, source_id="install")
+    question = "Какие номера прокладок корпуса нужны для установки корпуса насоса и сколько штук у позиций 5 и 6?"
+    request = positioned_parts_request(question)
+    reply = extract_positioned_parts_reply(ENGINE, question, [removal, install], request)
+    assert "Позиция 5 — 9000.1100022, 3 шт." in reply["text"]
+    assert "Позиция 6 — 9000.1100011, 1 шт." in reply["text"]
+    assert [source["source_id"] for source in reply["evidence"]] == ["install"]
+    assert extract_positioned_parts_reply(ENGINE, question, [removal], request) is None
 
 
 @pytest.mark.parametrize(("question", "quote"), [
