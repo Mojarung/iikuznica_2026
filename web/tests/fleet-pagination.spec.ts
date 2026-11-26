@@ -34,7 +34,12 @@ test("реестр раскрывает по 12 и ищет машину сре�
 
   await page.getByRole("checkbox", { name: "Норма", exact: true }).check();
   await expect(rows).toHaveCount(12);
-  const search = page.getByRole("searchbox", { name: "Поиск в парке" });
+  const search = page.getByRole("combobox", { name: "Поиск в парке" });
+  await search.fill("моз");
+  await expect(page.getByRole("option", { name: "МАЗ", exact: true })).toBeVisible();
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(search).toHaveValue("МАЗ");
   await search.fill("TEST-27");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("TEST-27");

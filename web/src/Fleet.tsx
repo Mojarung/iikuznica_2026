@@ -5,7 +5,7 @@ import { VehiclePhoto } from "./VehiclePhoto";
 import {
   api, categoryLabel, type Check, checkDate, type FleetSummary,
   outcome, post, type Profile, qualityLabel, scoreLabel, ticketStateLabel, urgencyLabel,
-  type VehicleHistory, vehiclePath,
+  type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 
 import "./fleet.css";
@@ -13,6 +13,29 @@ import "./fleet.css";
 
 const PAGE_SIZE = 12;
 const shortDate = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", timeZone: "Europe/Moscow" });
+
+function searchFields(v: Vehicle) {
+  return [v.vehicle_id, v.garage_no, v.make, v.model, v.engine_model].filter((s): s is string => Boolean(s));
+}
+
+function normalize(value: string) {
+  return value.toLocaleLowerCase("ru").replace(/[\s-]+/g, "");
+}
+
+function scoreSuggestion(value: string, query: string) {
+  const text = normalize(value);
+  if (text === query) return 0;
+  if (text.startsWith(query)) return 1;
+  if (text.includes(query)) return 2;
+  // Allow one omitted or mistyped character in a multi-character prefix.
+  if (query.length >= 3) {
+    for (let i = 0; i < query.length; i++) {
+      const rest = query.slice(0, i) + query.slice(i + 1);
+      if (text.startsWith(rest) || (text.slice(0, i) + text.slice(i + 1)).startsWith(rest)) return 3;
+    }
+  }
+  return Infinity;
+}
 
 function Trend({ checks }: { checks: Check[] }) {
   const recent = checks.slice(-5);
@@ -59,8 +82,8 @@ export function Fleet({ profile, summary, reload, openCheck }: {
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(PAGE_SIZE);
   const ledger = useReveal<HTMLElement>(String(status.normal) + String(status.abnormal));
-  const [make, setMake] = useState("");
-  const [engine, setEngine] = useState("");
+  const [suggesting, setSuggesting] = useState(false);
+  const [active, setActive] = useState(-1);
 
   const sentinel = useRef<HTMLDivElement>(null);
 
@@ -114,14 +137,20 @@ export function Fleet({ profile, summary, reload, openCheck }: {
   }
 
   const checks = history?.sessions.slice().sort((a, b) => Date.parse(a.checked_at) - Date.parse(b.checked_at));
-  const query = search.trim().toLocaleLowerCase("ru");
-  const makes = [...new Set(summary.vehicles.map(v => v.make))].filter(Boolean).sort();
-  const engines = [...new Set(summary.vehicles.filter(v => !make || v.make === make).map(v => v.engine_model))].filter(Boolean).sort();
-  const matches = summary.vehicles.filter((vehicle) =>
-    (!make || vehicle.make === make) && (!engine || vehicle.engine_model === engine) &&
-    [vehicle.vehicle_id, vehicle.garage_no, vehicle.model, vehicle.make, vehicle.engine_model]
-      .some((value) => value?.toLocaleLowerCase("ru").includes(query)));
-  const visible = matches.filter(v => v.category === "normal" ? status.normal : status.abnormal);
+  const query = normalize(search);
+  const eligible = summary.vehicles.filter(v => v.category === "normal" ? status.normal : status.abnormal);
+  const visible = eligible.filter(v => searchFields(v).some(value => normalize(value).includes(query)));
+  const suggestions = suggesting && query ? [...new Set(eligible.flatMap(searchFields))]
+    .map(value => ({value, score:scoreSuggestion(value, query)}))
+    .filter(item => Number.isFinite(item.score))
+    .sort((a,b) => a.score - b.score || a.value.length - b.value.length || a.value.localeCompare(b.value, "ru"))
+    .slice(0,5) : [];
+  function chooseSuggestion(value: string) {
+    setSearch(value);
+    setActive(-1);
+    setSuggesting(false);
+    setLimit(PAGE_SIZE);
+  }
   const total = visible.length;
   useEffect(() => {
     const end = sentinel.current;
@@ -134,7 +163,7 @@ export function Fleet({ profile, summary, reload, openCheck }: {
     }, {rootMargin: "0px 0px 64px"});
     observer.observe(end);
     return () => observer.disconnect();
-  }, [limit, total, make, engine, status, search]);
+  }, [limit, total, status, search]);
   const pageRows = visible.slice(0, limit);
   const selectedVisible = pageRows.some(vehicle => vehicle.vehicle_id === vehicleId);
   return <section className="garage-register" aria-labelledby="fleet-title">
@@ -143,11 +172,28 @@ export function Fleet({ profile, summary, reload, openCheck }: {
       <span className="register-total">{total} ТС</span>
     </header>
     <div className="register-tools">
-      <label className="register-search">
+      <div className="register-search">
         <Icon name="search"/>
-        <input type="search" aria-label="Поиск в парке" placeholder="Поиск в парке" value={search}
-          onChange={e => { setSearch(e.target.value); setLimit(PAGE_SIZE); }}/>
-      </label>
+        <input type="search" role="combobox" aria-label="Поиск в парке" placeholder="Номер, марка или двигатель"
+          aria-autocomplete="list" aria-controls="fleet-suggestions" aria-expanded={suggestions.length > 0}
+          aria-activedescendant={active >= 0 && suggestions[active] ? "fleet-option-" + active : undefined}
+          autoComplete="off" value={search} onFocus={() => setSuggesting(true)} onBlur={() => setSuggesting(false)}
+          onChange={e => {setSearch(e.target.value); setSuggesting(true); setActive(-1); setLimit(PAGE_SIZE);}}
+          onKeyDown={e => {
+            if (e.key === "Escape") { e.preventDefault(); setSuggesting(false); setActive(-1); }
+            if (!suggestions.length) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setActive(i => i < 0 ? (e.key === "ArrowDown" ? 0 : suggestions.length-1) :
+                (i + (e.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length);
+            }
+            if (e.key === "Enter" && suggestions[active]) { e.preventDefault(); chooseSuggestion(suggestions[active].value); }
+          }}/>
+        <ul className="fleet-suggestions" id="fleet-suggestions" role="listbox" aria-label="Подсказки поиска" hidden={!suggestions.length}>
+          {suggestions.map(({value}, i) => <li key={value} role="option" id={"fleet-option-" + i} aria-selected={i === active}
+            onMouseDown={e => e.preventDefault()} onClick={() => chooseSuggestion(value)}>{value}</li>)}
+        </ul>
+      </div>
       <div className="status-checks" role="group" aria-label="Состояние машины">
         {(["normal", "abnormal"] as const).map(key => <label key={key}>
           <input type="checkbox" checked={status[key]} onChange={e => {
@@ -155,15 +201,6 @@ export function Fleet({ profile, summary, reload, openCheck }: {
           }}/>
           {key === "normal" ? "Норма" : "Не норма"}
         </label>)}
-      </div>
-      <div className="vehicle-filters">
-        <label>Марка<select aria-label="Марка" value={make} onChange={e => {setMake(e.target.value); setEngine(""); setLimit(PAGE_SIZE);}}>
-          <option value="">Все марки</option>{makes.map(value => <option key={value}>{value}</option>)}
-        </select></label>
-        <label>Двигатель<select aria-label="Двигатель" value={engine} onChange={e => {setEngine(e.target.value); setLimit(PAGE_SIZE);}}>
-          <option value="">Все двигатели</option>{engines.map(value => <option key={value}>{value}</option>)}
-        </select></label>
-        {(make || engine) && <button onClick={() => {setMake(""); setEngine(""); setLimit(PAGE_SIZE);}}>Сбросить марку и двигатель</button>}
       </div>
     </div>
     <div className="register-layout" data-detail={selectedVisible}>
