@@ -55,3 +55,25 @@
   .thread-welcome { margin:12px auto; }
   .chat-starters button,.diagnose-shortcut { min-height:40px; }
 }
+.thread-flow:has(> .thread-welcome:only-child) { min-height:100%; justify-content:center; }
+.thread-flow .thread-welcome { margin:0 auto; }
+.chat-starters .ui-icon { width:14px; margin-left:7px; color:var(--accent); }
+.thread-welcome .chat-mark .ui-icon { width:26px; height:26px; }
+@media(min-width:721px){
+  .conversation-desk { column-gap:16px; border:0; border-radius:0; background:transparent; }
+  .thread-machine { border:1px solid var(--line); border-radius:15px; }
+  .thread-heading,.thread-room { background:var(--surface); border:1px solid var(--line); }
+  .thread-heading { border-radius:15px 15px 0 0; }
+  .thread-room { border-radius:0 0 15px 15px; border-top:0; }
+}
+.thread-welcome { position:relative; }
+.welcome-signal { display:flex; justify-content:center; align-items:center; gap:4px; position:absolute; inset:8px 0 auto; pointer-events:none; }
+.welcome-signal i { width:3px; height:18px; background:var(--accent); border-radius:4px; opacity:.46; transform-origin:center; }
+.welcome-signal i:nth-child(3) { margin-right:72px; }
+.welcome-signal i:nth-child(2n) { height:30px; }
+@media(prefers-reduced-motion:no-preference) {
+  .welcome-signal i { animation:acoustic-wave 2.3s ease-in-out infinite alternate; }
+  .welcome-signal i:nth-child(2n) { animation-delay:-1.1s; }
+  .welcome-signal i:nth-child(3n) { animation-delay:-.6s; }
+  @keyframes acoustic-wave { from { transform:scaleY(.32); } to { transform:scaleY(1); } }
+}

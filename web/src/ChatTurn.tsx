@@ -12,7 +12,7 @@ export function ChatTurn({ user, animate, children }: { user: boolean; animate: 
     return () => media.revert();
   }, []);
   return <article className={user ? "turn turn-user" : "turn turn-mechanic"} ref={row}>
-    {!user && <div className="turn-byline"><span className="chat-mark" aria-hidden="true">М</span>Цифровой механик</div>}
+    {!user && <div className="turn-byline"><span className="chat-mark" aria-hidden="true"><img className="mechanic-mark" src="/mechanic-mark.png" alt=""/></span>Цифровой механик</div>}
     {children}
   </article>;
 }

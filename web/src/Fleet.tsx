@@ -1,3 +1,5 @@
+import { useReveal } from "./useReveal";
+import { Icon } from "./Icon";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { VehiclePhoto } from "./VehiclePhoto";
 import {
@@ -56,6 +58,7 @@ export function Fleet({ profile, summary, reload, openCheck }: {
   const [categoryFilter, setCategoryFilter] = useState<Category>();
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(PAGE_SIZE);
+  const ledger = useReveal<HTMLElement>(categoryFilter);
   const rows = useRef<HTMLUListElement>(null);
   const focusIndex = useRef<number | null>(null);
   useEffect(() => {
@@ -139,13 +142,13 @@ export function Fleet({ profile, summary, reload, openCheck }: {
         </button>)}
       </div>
       <label className="register-search">
-        <i aria-hidden="true"/>
+        <Icon name="search"/>
         <input type="search" aria-label="Поиск в парке" placeholder="Номер, модель или двигатель" value={search}
           onChange={e => { setSearch(e.target.value); setLimit(PAGE_SIZE); }}/>
       </label>
     </div>
     <div className="register-layout" data-detail={selectedVisible}>
-      <section className="register-ledger" aria-label="Очередь машин">
+      <section ref={ledger} className="register-ledger" aria-label="Очередь машин">
         <div className="register-columns" aria-hidden="true"><span>Машина</span><span>Двигатель</span><span>Состояние</span><span/></div>
         {!visible.length && <p className="register-empty" role="status">Машины по этому запросу не найдены.</p>}
         <ul className="register-rows" id="register-rows" ref={rows}>
@@ -156,7 +159,7 @@ export function Fleet({ profile, summary, reload, openCheck }: {
               <span className="register-engine">{vehicle.engine_model}</span>
               <span className="register-state"><span className="register-tag" data-state={vehicle.category}>{categoryLabel[vehicle.category]}</span>
                 {vehicle.reason && <small>{vehicle.reason}{vehicle.priority && <> · {urgencyLabel[vehicle.priority]}</>}</small>}</span>
-              <span aria-hidden="true" className="register-arrow">↗</span>
+              <span aria-hidden="true" className="register-arrow"><Icon name="diagonal"/></span>
             </button>
           </li>)}
         </ul>

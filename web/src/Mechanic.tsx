@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api, ApiError, type Check, checkDate, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
@@ -274,7 +275,7 @@ export function Mechanic({ profile, vehicles, selection }: {
       </header>
       <aside className={"thread-machine" + (showMachine ? " is-open" : "")} id="thread-machine">
         {context && <aside className="garage-poster" aria-label="Паспорт машины">
-          <VehiclePhoto model={context.model} engine={context.engine_model}/>
+          <VehiclePhoto compactCredit model={context.model} engine={context.engine_model}/>
           <div className="garage-passport">
             <span className="garage-registration">{context.vehicle_id}</span>
             <h2>{context.model || context.make}</h2>
@@ -314,10 +315,10 @@ export function Mechanic({ profile, vehicles, selection }: {
         }}>
         <div className="thread-flow" role="log" aria-label="Сообщения диалога">
           {!outgoing && !dialog?.messages.length && !dialog?.diagnosis && !busy && !restoring &&
-            <div className="thread-welcome"><span className="chat-mark" aria-hidden="true">М</span>
+            <div className="thread-welcome"><div className="welcome-signal" aria-hidden="true"><i/><i/><i/><i/><i/></div><span className="chat-mark" aria-hidden="true"><img className="mechanic-mark" src="/mechanic-mark.png" alt=""/></span>
               <h2>Что проверяем?</h2><p>Спросите о двигателе или получите результат акустической диагностики выбранной записи.</p>
               <div className="chat-starters">{["Как проверить зазор клапанов?", "Какая рабочая температура охлаждающей жидкости?"].map(prompt =>
-                <button key={prompt} onClick={() => { setQuestion(prompt); composer.current?.focus(); }}>{prompt}<span aria-hidden="true">↗</span></button>)}</div>
+                <button key={prompt} onClick={() => { setQuestion(prompt); composer.current?.focus(); }}>{prompt}<Icon name="diagonal"/></button>)}</div>
             </div>}
           {dialog?.diagnosis && <Verdict diagnosis={dialog.diagnosis}/>}
           {dialog?.messages.filter((message) => message.kind !== "verdict" || !dialog.diagnosis)
