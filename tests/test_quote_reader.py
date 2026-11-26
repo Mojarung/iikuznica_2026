@@ -11,6 +11,18 @@ def test_measured_difference_cannot_invert_the_manual_limit():
     assert compare_measured_difference(question.replace("3 мм", "2 мм"), quote) is None
 
 
+def test_comparison_preserves_both_parts_of_a_verified_distinction():
+    engine = "ЯМЗ-536"
+    quote = "У верхней втулки метка круглая, у нижней втулки метка квадратная."
+    selection = GroundedAnswer.model_validate({
+        "answer": "У верхней втулки круглая метка.", "passages": [{"fragment": 1, "quote": quote}],
+    })
+    reply = ground_answer(engine, "Как отличить верхнюю втулку от нижней?", [
+        {"source_id": "id", "engine_scope": [engine], "text": quote},
+    ], selection)
+    assert quote in reply["text"]
+
+
 def test_quote_with_copy_error_returns_actual_source_with_qualifiers():
     original = "При осмотре исправную деталь разрешается установить на место только после очистки."
     copied = original.replace("исправную", "новую")

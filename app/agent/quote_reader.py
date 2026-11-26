@@ -364,7 +364,14 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
     comparison = compare_measured_difference(question, quotes)
     if support is not None:
         support.extend(exact_quotes)
-    text = comparison + "\n\n" + " ".join(f"«{e['quote']}»" for e in evidence.values()) if comparison else selection.answer.strip()
+    quoted_text = "\n\n".join(f"«{item['quote']}»" for item in evidence.values())
+    if comparison:
+        text = comparison + "\n\n" + quoted_text
+    elif re.search(r"\b(?:отличить|различить|различаются|отличаются|сравни(?:ть|те)?)\b", question, re.I):
+        # Keep both sides of the distinction, including their qualifiers.
+        text = quoted_text
+    else:
+        text = selection.answer.strip()
     return {"kind": "evidence", "text": text, "evidence": list(evidence.values())}
 
 
