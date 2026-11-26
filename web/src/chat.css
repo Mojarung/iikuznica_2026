@@ -77,3 +77,16 @@
   .welcome-signal i:nth-child(3n) { animation-delay:-.6s; }
   @keyframes acoustic-wave { from { transform:scaleY(.32); } to { transform:scaleY(1); } }
 }
+@media(max-width:720px){
+  .machine-toggle { display:inline-flex; align-items:center; gap:6px; border-radius:12px; background:var(--surface); }
+  .machine-toggle .ui-icon { width:15px; }
+  .machine-toggle[aria-expanded=true] .ui-icon:last-child { transform:rotate(180deg); }
+  .thread-machine,.thread-machine.is-open { display:block; position:absolute; top:62px; inset-inline:6px; z-index:2; max-height:calc(100% - 68px); padding:12px; border:1px solid var(--line); border-radius:12px; box-shadow:0 6px 18px #26354420; }
+  .thread-machine { visibility:hidden; opacity:0; transform:translateY(-8px); pointer-events:none; }
+  .thread-machine.is-open { visibility:visible; opacity:1; transform:none; pointer-events:auto; }
+}
+@media(max-width:720px) and (prefers-reduced-motion:no-preference){
+  .thread-machine { transition:opacity .24s, transform .24s, visibility 0s .24s; }
+  .thread-machine.is-open { transition-delay:0s; }
+  .machine-toggle .ui-icon:last-child { transition:transform .24s; }
+}

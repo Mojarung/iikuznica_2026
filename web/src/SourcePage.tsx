@@ -58,7 +58,7 @@ export function SourcePage({ profile, dialogId, source, back }: {
     }
   }
 
-  return <section aria-labelledby="source-heading">
+  return <section className="manual-page" aria-labelledby="source-heading">
     <button type="button" className="secondary back-button" onClick={back}>← Вернуться к диалогу</button>
     <div className="page-heading">
       <h1 id="source-heading" tabIndex={-1} ref={heading}>{source.manual}</h1>

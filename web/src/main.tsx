@@ -55,13 +55,13 @@ function App() {
             <Icon name="fleet"/> Парк</button>
         </nav>
         <button className="role-trigger" popoverTarget="role-switcher" aria-label="Сменить роль">
-          <span className="role-avatar" aria-hidden="true"><Icon name={profile === "chief" ? "chief" : "person"}/></span>
+          <span className="role-avatar" aria-hidden="true"><img src={`/role-${profile}.png`} alt=""/></span>
           <span>{profile === "chief" ? "Главный механик" : "Механик"}</span><Icon name="down"/>
         </button>
         <div popover="auto" id="role-switcher" className="role-menu">
           {(["mechanic","chief"] as const).map(role => <button key={role} aria-pressed={profile === role}
             onClick={() => { changeProfile(role); document.getElementById("role-switcher")?.hidePopover(); }}>
-            {role === "chief" ? "Главный механик" : "Механик"}</button>)}
+            <img src={`/role-${role}.png`} alt=""/><span>{role === "chief" ? "Главный механик" : "Механик"}</span>{profile === role && <span aria-hidden="true">✓</span>}</button>)}
         </div>
       </div>
     </header>
