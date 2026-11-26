@@ -10,7 +10,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, TRAVEL, VALVE_CLEARANCE, ReferenceChoice, cited_excerpt,
-    make_reply, make_verdict, mentioned_engines,
+    make_reply, make_verdict, mentioned_engines, ranked_excerpts,
 )
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
@@ -193,7 +193,7 @@ class Agent:
         log.info("search_complete trace_id=%s seconds=%.4f hits=%d", state.get("trace_id"),
                  perf_counter() - start, len(candidates))
         reply = make_reply(state["engine"], candidates, question, automatic)
-        if not automatic and not reply.get("subject") and self.citation_picker:
+        if not automatic and not reply.get("subject"):
             excerpt = self.pick_excerpt(state, question, candidates)
             if excerpt:
                 reply = excerpt
@@ -202,23 +202,29 @@ class Agent:
         return {"reply": reply}
 
     def pick_excerpt(self, state: Turn, question: str, candidates: list[dict]) -> dict | None:
+        start = perf_counter()
         choices = [
             item for item in candidates if item.get("quality") == "text_layer"
             and item.get("text") and state["engine"] in item["engine_scope"]
         ][:5]
-        if not choices or not self.model_slots.acquire(blocking=False):
+        ranked, position = ranked_excerpts(state["engine"], question, choices)
+        trace = state.get("trace_id")
+        log.info("excerpt_ranked trace_id=%s candidates=%d seconds=%.4f", trace, len(ranked), perf_counter() - start)
+        if not ranked:
+            return None
+        score, _, best = ranked[0]
+        if (position and score[0] and score[1] >= 3 and score[2]
+                and (len(ranked) == 1 or score[:2] > ranked[1][0][:2])):
+            log.info("excerpt_selected trace_id=%s method=position", trace)
+            return best
+        if not self.citation_picker or not self.model_slots.acquire(blocking=False):
             return None
         try:
-            fragments = []
-            for i, item in enumerate(choices, 1):
-                available = 800
-                numbered = {}
-                for line_number, line in enumerate(item["text"].splitlines(), 1):
-                    available -= len(line) + 10
-                    if available < 0:
-                        break
-                    numbered[line_number] = line
-                fragments.append({"passage": i, "section": item.get("section", "")[:90], "lines": numbered})
+            fragments = [
+                {"passage": choice.passage, "section": reply["evidence"][0].get("section", "")[:90],
+                 "lines": dict(enumerate(reply["evidence"][0]["quote"].splitlines(), choice.start_line))}
+                for _, choice, reply in ranked
+            ]
             prompt = [
                 ("system", "Выбери непрерывные строки одной применимой выдержки, которые прямо отвечают "
                            "на весь вопрос, включая условия и единицы. Укажи номер выдержки и диапазон "
@@ -228,11 +234,15 @@ class Agent:
                 ("human", json.dumps({"question": question, "fragments": fragments}, ensure_ascii=False)),
             ]
             choice = self.citation_picker.invoke(prompt, stream=False)
-            if not choice or not 1 <= choice.passage <= len(fragments):
+            if not choice:
                 return None
-            if choice.end_line not in fragments[choice.passage - 1]["lines"]:
+            visible = next((item["lines"] for item in fragments if item["passage"] == choice.passage), {})
+            if choice.start_line not in visible or choice.end_line not in visible:
                 return None
-            return cited_excerpt(state["engine"], question, choices, choice)
+            reply = cited_excerpt(state["engine"], question, choices, choice)
+            if reply:
+                log.info("excerpt_selected trace_id=%s method=model", trace)
+            return reply
         except Exception as exc:
             log.warning("manual_excerpt_unavailable trace_id=%s error=%s",
                         state.get("trace_id"), type(exc).__name__)

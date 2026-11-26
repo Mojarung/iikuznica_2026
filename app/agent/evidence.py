@@ -3,7 +3,7 @@ from unicodedata import normalize
 
 from pydantic import BaseModel, Field
 
-from app.knowledge.catalog import matches_reviewed_topic
+from app.knowledge.catalog import MANUALS, applicable_engines, matches_reviewed_topic
 
 
 NO_EVIDENCE = (
@@ -48,6 +48,13 @@ QUANTITY = re.compile(
     r"\d\s*(?:°\s*[CcСс]|мм\b|см\b|кПа\b|МПа\b|бар\b|кг\b|В\b|"
     r"Н\s*[·⋅*]?\s*м\b|мин\b|об/мин\b|%)", re.I,
 )
+PARAGRAPH_NUMBER = re.compile(r"^\s*(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+(?=[а-яёa-z])", re.I)
+POSITION_QUESTION = re.compile(r"\b(?:где|куда|в\s+какую\s+сторону)\b", re.I)
+POSITION_CLAUSE = re.compile(
+    r"\b(?:располага\w*|располож\w*|размещ\w*|находит\w*|установлен\w*|"
+    r"со\s+стороны|справа|слева|сверху|снизу)\b", re.I,
+)
+ADDITIONAL_QUESTION = re.compile(r"\bи\s+(?:что|какие|какой|сколько|как|почему|зачем)\b", re.I)
 
 
 class ReferenceChoice(BaseModel):
@@ -80,8 +87,12 @@ def cited_excerpt(engine: str, question: str, choices: list[dict], choice: Refer
             and choice.end_line - choice.start_line < 9):
         return None
     excerpt = "\n".join(lines[choice.start_line - 1:choice.end_line]).strip()
-    if not 25 <= len(excerpt) <= 950 or mentioned_engines(excerpt) - {engine}:
+    if not 25 <= len(excerpt) <= 950:
         return None
+    if mentioned_engines(excerpt) - {engine}:
+        manual = MANUALS.get(evidence.get("manual_id"))
+        if manual is None or applicable_engines(manual, excerpt, evidence.get("pdf_page")) != [engine]:
+            return None
     terms = set(lexical_terms(question))
     matched = terms.intersection(lexical_terms(excerpt))
     if len(matched) < max(2, (len(terms) + 2) // 3):
@@ -93,6 +104,38 @@ def cited_excerpt(engine: str, question: str, choices: list[dict], choice: Refer
         "kind": "evidence", "text": f"Цитата из руководства. «{excerpt}»",
         "evidence": [evidence | {"quote": excerpt, "quoted_lines": [choice.start_line, choice.end_line]}],
     }
+
+
+def ranked_excerpts(engine: str, question: str, sources: list[dict]):
+    from app.knowledge.retrieve import lexical_terms
+
+    terms = set(lexical_terms(question))
+    position = bool(POSITION_QUESTION.search(question) and not ADDITIONAL_QUESTION.search(question))
+    ranked = []
+    for passage, source in enumerate(sources, 1):
+        lines = source["text"].splitlines()
+        candidates = []
+        for start, first in enumerate(lines):
+            if not first.strip():
+                continue
+            for end in range(start, min(start + 4, len(lines))):
+                line = lines[end]
+                if end > start and (not line.strip() or PARAGRAPH_NUMBER.match(line)):
+                    break
+                text = "\n".join(lines[start:end + 1])
+                if len(text) > 700:
+                    break
+                matches = len(terms.intersection(lexical_terms(text)))
+                if matches < max(2, (len(terms) + 2) // 3):
+                    continue
+                score = (position and bool(POSITION_CLAUSE.search(text)), matches,
+                         text.rstrip().endswith((".", "!", "?")), -len(text))
+                candidates.append((score, ReferenceChoice(passage=passage, start_line=start + 1, end_line=end + 1)))
+        for score, choice in sorted(candidates, key=lambda candidate: candidate[0], reverse=True):
+            if reply := cited_excerpt(engine, question, sources, choice):
+                ranked.append((score, choice, reply))
+                break
+    return sorted(ranked, key=lambda candidate: candidate[0], reverse=True)[:3], position
 
 
 def make_reply(engine: str, candidates: list[dict], question: str, automatic=False) -> dict:
