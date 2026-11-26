@@ -129,3 +129,75 @@ def test_reviewed_norms_are_tied_to_lines_in_original_pdf(manual_id, page, bound
         assert hit["engine_scope"] == list(manual.engines)
         assert hit["bbox"] and hit["verified"] and not hit["fault_code"]
         assert hit["text"] == "\n".join(lines[first - 1:last])
+
+
+@pytest.mark.parametrize(("manual_id", "page", "engine", "question", "bounds", "quotes", "answer_terms"), [
+    ("yamz-236-rk", 249, "ЯМЗ-236М2", "Насколько должны выступать гильзы над блоком?",
+     ("0.06", "0.16"), ("0,06-0,16 мм", "Прижать гильзы"), ("прижат",)),
+    ("yamz-236-rk", 249, "ЯМЗ-236М2", "Какая допустимая разница выступания гильз в одном ряду?",
+     (None, "0.08"), ("по одному ряду", "0,08 мм"), ("одного ряда",)),
+    ("yamz-536-rk", 310, "ЯМЗ-536", "Какое выступание бурта гильзы над плоскостью блока?",
+     ("0.04", "0.1"), ("0,04-0,1 мм", "Прижать гильзы"), ("прижат",)),
+    ("zmz-5234-rk", 91, "ЗМЗ-5234.10", "При износе каков предельный диаметр направляющей толкателя?",
+     (None, "25.05"), ("25,05 мм", "ремонтные втулки"), ("превыш", "ремонтную втулку")),
+    ("zmz-5234-rk", 91, "ЗМЗ-5234.10", "До какого диаметра развернуть втулку направляющей толкателя после запрессовки?",
+     ("25.000", "25.023"), ("После", "25,000…25,023 мм"), ("после запрессовки",)),
+    ("zmz-4090-re-rk", 75, "ЗМЗ-40904.10", "Какое сопротивление обмотки форсунки Bosch?",
+     ("11.4", "12.6"), ("Bosch", "+20±3", "12±0,6 Ом"), ("Bosch", "20±3", "12 ± 0,6 Ом")),
+    ("zmz-4090-re-rk", 76, "ЗМЗ-40905.10", "Какое сопротивление обмотки форсунки 40904.1132010?",
+     ("11.4", "12.6"), ("Bosch", "+22", "12 ± 0,6 Ом"), ("Bosch", "+22", "12 ± 0,6 Ом")),
+    ("zmz-4090-re-rk", 76, "ЗМЗ-40905.10", "Какое сопротивление обмотки форсунки СОАТЭ?",
+     ("11.5", "12.5"), ("СОАТЭ", "+19", "+23", "12 ± 0,5 Ом"), ("СОАТЭ", "+19", "+23", "12 ± 0,5 Ом")),
+    ("yamz-236-re", 17, "ЯМЗ-236М2", "Сколько секунд можно крутить стартер при отрицательной температуре?",
+     (None, "20"), ("20 с", "отрицательной температуре"), ("отрицательная",)),
+    ("yamz-236-re", 17, "ЯМЗ-236М2", "Сколько секунд можно крутить стартер при плюсовой температуре?",
+     (None, "10"), ("10 с", "положительной температуре"), ("положительная",)),
+    ("zmz-4090-re-rk", 89, "ЗМЗ-40904.10", "Сколько секунд может непрерывно работать стартер?",
+     (None, "10"), ("10 секнд",), ("непрерывное",)),
+    ("zmz-4090-re-rk", 89, "ЗМЗ-40905.10", "Какой перерыв выдержать перед повторным включением стартера?",
+     ("1", None), ("не ранее чем через 1 минуту",), ("повтор",)),
+])
+def test_new_norm_selects_scoped_measurement_and_quotes_pdf(manual_id, page, engine, question, bounds, quotes, answer_terms):
+    from app.knowledge.catalog import MANUALS, matches_reviewed_topic
+    from app.knowledge.ingest import PdfDocument, page_fragments, pdf_lines, sha256_file
+    from app.knowledge.norms import TechnicalNorm
+
+    manual = MANUALS[manual_id]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires customer-provided manuals")
+    digest = sha256_file(path)
+    with PdfDocument(path) as document, closing(document[page - 1]) as pdf_page:
+        fragments, _ = page_fragments(manual, pdf_page, page, digest)
+        lines = [line for line, _ in pdf_lines(pdf_page)]
+        unreviewed, _ = page_fragments(manual, pdf_page, page, "changed-pdf")
+    assert not any(hit["verified"] for hit in unreviewed)
+    hit, = (hit for hit in fragments if engine in hit["engine_scope"] and matches_reviewed_topic(hit, question))
+    norm = TechnicalNorm(**hit["norm"])
+    assert (norm.minimum, norm.maximum) == bounds
+    assert hit["source_sha256"] == digest
+    first, last = hit["quoted_lines"]
+    assert hit["bbox"] and hit["text"] == "\n".join(lines[first - 1:last])
+    assert all(term in hit["text"] for term in quotes)
+    answer = norm.render() + " " + hit["answer_text"]
+    assert all(term in answer for term in answer_terms)
+    if manual_id == "zmz-4090-re-rk" and page in (75, 76):
+        assert hit["engine_scope"] == [engine]
+
+
+@pytest.mark.parametrize(("manual_id", "page", "question"), [
+    ("zmz-4090-re-rk", 76, "Какое сопротивление форсунки?"),
+    ("zmz-4090-re-rk", 76, "Какое сопротивление форсунки Bosch 409051.1132010-00?"),
+    ("zmz-4090-re-rk", 75, "Какое сопротивление форсунки СОАТЭ?"),
+    ("yamz-236-re", 17, "Сколько секунд включать стартер при пуске?"),
+    ("yamz-536-rk", 310, "Какая разница выступания гильз по одному ряду?"),
+    ("zmz-5234-rk", 91, "Какой диаметр направляющей втулки клапана?"),
+])
+def test_similar_components_and_unspecified_variants_do_not_match(manual_id, page, question):
+    from dataclasses import asdict
+    from app.knowledge.catalog import matches_reviewed_topic, reviewed_passages
+
+    proofs = [proof for number, proof in reviewed_passages(manual_id) if number == page]
+    assert proofs
+    assert not any(matches_reviewed_topic(dict(verified=True, topics=proof.topics, norm=asdict(proof.norm)), question)
+                   for proof in proofs if proof.norm)
