@@ -212,6 +212,36 @@ def test_unreviewed_pressure_at_wrong_conditions_is_never_an_answer():
     ) is None
 
 
+def test_location_reply_selects_scoped_lines_from_a_lower_ranked_page_without_llm():
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    def page(name, number, text, engine="ЗМЗ-40904.10"):
+        return dict(source_id=name, manual_id="zmz-4090-re-rk", manual="РЭ ЗМЗ",
+                    pdf_page=number, engine_scope=[engine], quality="text_layer", text=text)
+
+    class Manuscript:
+        def search(self, *_):
+            return [
+                page("distractor", 24, "Датчик расхода воздуха и фильтр приведены в перечне деталей."),
+                page("wrong-engine", 81, "ДМРВ находится перед воздушным фильтром.", "ЗМЗ-40905.10"),
+                page("answer", 82, "Система управления\n1. ДМРВ измеряет массовый расход воздуха.\n"
+                     "ДМРВ располагается на входе впускного тракта после воздушного фильтра.\n"
+                     "2. Датчик кислорода расположен в выпускном тракте."),
+            ]
+
+    with httpx.Client() as client:
+        result = Agent(Settings(llm_model=None), client, Manuscript()).turn(
+            "question", fleet_id="demo", vehicle_id="A", session_id="S",
+            engine="ЗМЗ-40904.10", question="Где искать ДМРВ относительно корпуса воздушного фильтра?",
+        )["reply"]
+    proof = result["evidence"][0]
+    assert proof["source_id"] == "answer"
+    assert proof["quoted_lines"] == [3, 3]
+    assert "после воздушного фильтра" in result["text"]
+    assert "выпускном тракте" not in result["text"]
+
+
 def test_reviewed_fact_is_bound_to_its_subject_and_engine():
     from app.agent.evidence import make_reply
 
