@@ -3,14 +3,14 @@ import { Icon } from "./Icon";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { VehiclePhoto } from "./VehiclePhoto";
 import {
-  api, categoryLabel, type Category, type Check, checkDate, type FleetSummary,
+  api, categoryLabel, type Check, checkDate, type FleetSummary,
   outcome, post, type Profile, qualityLabel, scoreLabel, ticketStateLabel, urgencyLabel,
   type VehicleHistory, vehiclePath,
 } from "./api";
 
 import "./fleet.css";
 
-const categories: Category[] = ["attention", "quarantine", "normal"];
+
 const PAGE_SIZE = 12;
 const shortDate = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", timeZone: "Europe/Moscow" });
 
@@ -55,20 +55,16 @@ export function Fleet({ profile, summary, reload, openCheck }: {
   useEffect(() => {
     if (vehicleId && window.matchMedia("(max-width: 800px)").matches) historyTitle.current?.focus();
   }, [vehicleId]);
-  const [categoryFilter, setCategoryFilter] = useState<Category>();
+  const [status, setStatus] = useState({ normal: true, abnormal: true });
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const ledger = useReveal<HTMLElement>(categoryFilter);
+  const ledger = useReveal<HTMLElement>(String(status.normal) + String(status.abnormal));
   const [make, setMake] = useState("");
   const [engine, setEngine] = useState("");
-  const [filtersOpen, setFiltersOpen] = useState(false);
+
   const sentinel = useRef<HTMLDivElement>(null);
 
-  function filterByCategory(category?: Category) {
-    if (category === categoryFilter) return;
-    setCategoryFilter(category);
-    setLimit(PAGE_SIZE);
-  }
+
   const [history, setHistory] = useState<VehicleHistory>();
   const [reason, setReason] = useState("");
   const [approval, setApproval] = useState<"set" | "remove">();
@@ -125,7 +121,7 @@ export function Fleet({ profile, summary, reload, openCheck }: {
     (!make || vehicle.make === make) && (!engine || vehicle.engine_model === engine) &&
     [vehicle.vehicle_id, vehicle.garage_no, vehicle.model, vehicle.make, vehicle.engine_model]
       .some((value) => value?.toLocaleLowerCase("ru").includes(query)));
-  const visible = matches.filter(v => !categoryFilter || v.category === categoryFilter);
+  const visible = matches.filter(v => v.category === "normal" ? status.normal : status.abnormal);
   const total = visible.length;
   useEffect(() => {
     const end = sentinel.current;
@@ -138,7 +134,7 @@ export function Fleet({ profile, summary, reload, openCheck }: {
     }, {rootMargin: "0px 0px 64px"});
     observer.observe(end);
     return () => observer.disconnect();
-  }, [limit, total, make, engine, categoryFilter, search]);
+  }, [limit, total, make, engine, status, search]);
   const pageRows = visible.slice(0, limit);
   const selectedVisible = pageRows.some(vehicle => vehicle.vehicle_id === vehicleId);
   return <section className="garage-register" aria-labelledby="fleet-title">
@@ -147,20 +143,20 @@ export function Fleet({ profile, summary, reload, openCheck }: {
       <span className="register-total">{total} ТС</span>
     </header>
     <div className="register-tools">
-      <div className="register-filters" role="group" aria-label="Сводка парка">
-        <button type="button" aria-pressed={!categoryFilter} onClick={() => filterByCategory(undefined)}>Все</button>
-        {categories.map(category => <button type="button" key={category} aria-label={category === "quarantine" ? "В карантине" : categoryLabel[category]}
-          aria-pressed={categoryFilter === category} onClick={() => filterByCategory(categoryFilter === category ? undefined : category)}>
-          {categoryLabel[category]}<span>{matches.filter(v => v.category === category).length}</span>
-        </button>)}
-      </div>
       <label className="register-search">
         <Icon name="search"/>
         <input type="search" aria-label="Поиск в парке" placeholder="Поиск в парке" value={search}
           onChange={e => { setSearch(e.target.value); setLimit(PAGE_SIZE); }}/>
       </label>
-      <button className="more-filters" aria-expanded={filtersOpen} aria-controls="vehicle-filters" onClick={() => setFiltersOpen(!filtersOpen)}>Фильтры{(make || engine) && <b>{Number(Boolean(make)) + Number(Boolean(engine))}</b>}<Icon name="down"/></button>
-      <div id="vehicle-filters" className="vehicle-filters" hidden={!filtersOpen}>
+      <div className="status-checks" role="group" aria-label="Состояние машины">
+        {(["normal", "abnormal"] as const).map(key => <label key={key}>
+          <input type="checkbox" checked={status[key]} onChange={e => {
+            setStatus({...status, [key]: e.target.checked}); setLimit(PAGE_SIZE);
+          }}/>
+          {key === "normal" ? "Норма" : "Не норма"}
+        </label>)}
+      </div>
+      <div className="vehicle-filters">
         <label>Марка<select aria-label="Марка" value={make} onChange={e => {setMake(e.target.value); setEngine(""); setLimit(PAGE_SIZE);}}>
           <option value="">Все марки</option>{makes.map(value => <option key={value}>{value}</option>)}
         </select></label>
@@ -173,7 +169,7 @@ export function Fleet({ profile, summary, reload, openCheck }: {
     <div className="register-layout" data-detail={selectedVisible}>
       <section ref={ledger} className="register-ledger" aria-label="Очередь машин">
         <div className="register-columns" aria-hidden="true"><span>Машина</span><span>Двигатель</span><span>Состояние</span><span/></div>
-        {!visible.length && <p className="register-empty" role="status">Машины по этому запросу не найдены.</p>}
+        {!visible.length && <p className="register-empty" role="status">{status.normal || status.abnormal ? "Машины по этому запросу не найдены." : "Выберите состояние машины."}</p>}
         <ul className="register-rows" id="register-rows">
           {pageRows.map((vehicle, index) => <li key={vehicle.vehicle_id}>{index >= PAGE_SIZE && index % PAGE_SIZE === 0 && <i className="batch-loader" aria-hidden="true"/>}
             <button type="button" className="register-row" disabled={busy} aria-pressed={vehicleId === vehicle.vehicle_id}

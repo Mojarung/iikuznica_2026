@@ -5,15 +5,10 @@
 .garage-register :where(h1,h2,h3,p,ul,ol,figure) { margin: 0; }
 .register-head { display: flex; align-items: baseline; gap: 1.1rem; margin-bottom: clamp(18px,3vw,34px); }
 .register-head h1 { font-size: clamp(2.5rem,5vw,5rem); line-height: 1; font-weight: 650; letter-spacing: -.065em; }
-.register-total,.register-engine,.register-id strong,.register-plate,.register-session,.register-events time,.register-filters button span { font-variant-numeric: tabular-nums; }
+.register-total,.register-engine,.register-id strong,.register-plate,.register-session,.register-events time { font-variant-numeric: tabular-nums; }
 .register-total { color: var(--muted); font-size: 1.1rem; }
 .register-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 20px; padding-block: 0 18px; }
-.register-filters { display: flex; flex-wrap: wrap; gap: 5px; }
-.register-filters button,.register-close,.register-secondary,.register-session { background: transparent; border: 1px solid var(--register-rule); color: var(--ink); }
-.register-filters button { display: inline-flex; align-items:center; gap: 7px; min-height: 40px; padding: 7px 12px; font-size: .86rem; border-radius: 7px; }
-.register-filters button span { color: var(--muted); }
-.register-filters button[aria-pressed=true] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
-.register-filters button[aria-pressed=true] span { color: var(--on-accent); }
+.register-close,.register-secondary,.register-session { background: transparent; border: 1px solid var(--register-rule); color: var(--ink); }
 .register-search { flex: 0 1 310px; display:flex; gap: 12px; align-items:center; padding-inline:12px; background: var(--register-panel); border:1px solid var(--register-rule); border-radius:8px; }
 .register-search { background:var(--surface); }
 .register-search:focus-within { outline:2px solid var(--accent); outline-offset:1px; }
@@ -84,12 +79,11 @@
   .register-drawer { order:-1; }
   .register-detailbar h2 { scroll-margin-block-start:12px; }
   .register-tools { display:grid; }
-  .register-filters button { min-height:44px; }
 }
 .register-tools { justify-content:flex-start; }
-.register-search { margin-left:auto; }
-.more-filters { min-height:44px; display:flex; align-items:center; justify-content:center; gap:6px; padding-inline:12px; }
-.more-filters b { color:var(--accent); }
+.status-checks { display:flex; flex-wrap:wrap; gap:16px; }
+.status-checks label { display:inline-flex; align-items:center; gap:7px; min-height:44px; cursor:pointer; font-size:.9rem; }
+.status-checks input { width:18px; height:18px; margin:0; accent-color:var(--accent); cursor:pointer; }
 .vehicle-filters { flex-basis:100%; display:flex; gap:12px; align-items:end; }
 .vehicle-filters label { display:grid; gap:4px; font-size:.85rem; color:var(--muted); }
 .vehicle-filters button { min-height:44px; }
@@ -100,9 +94,7 @@
   @keyframes batch-arrival { from { opacity:.8; transform:translateX(0); } to { opacity:0; transform:translateX(220%); } }
 }
 @media(max-width:800px){
-  .register-tools { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
-  .register-filters { grid-column:1/-1; display:grid; grid-template-columns:1fr 1fr; }
-  .register-filters button { justify-content:space-between; }
+  .register-tools { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
   .register-search { width:100%; margin:0; }
   .vehicle-filters { display:grid; grid-column:1/-1; grid-template-columns:repeat(2,minmax(0,1fr)); }
   .vehicle-filters button { grid-column:1/-1; }

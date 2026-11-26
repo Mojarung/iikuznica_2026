@@ -163,7 +163,8 @@ test("главный механик видит изменение сводки �
   await page.getByRole("button", { name: "Поместить в карантин" }).click();
   await page.getByRole("button", { name: "Подтвердить карантин" }).click();
   await expect(page.getByText("Карантин", { exact: true }).first()).toBeVisible();
-  await expect(page.getByLabel("В карантине")).toContainText("1");
+  await page.getByRole("checkbox", { name: "Норма", exact: true }).uncheck();
+  await expect(page.getByRole("button", { name: /B418HK98/ })).toContainText("Карантин");
 });
 
 test("непроверенный фрагмент явно обозначен в диалоге и на странице руководства", async ({ page }) => {

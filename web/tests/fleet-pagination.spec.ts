@@ -26,13 +26,13 @@ test("реестр раскрывает по 12 и ищет машину сре�
   await rows.nth(12).getByRole("button").press("Enter");
   await page.getByRole("button", { name: "Вернуться к списку" }).click();
 
-  await page.getByRole("button", { name: "Требует внимания", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Норма", exact: true }).uncheck();
   await expect(rows).toHaveCount(12);
   await end.scrollIntoViewIfNeeded();
   await expect(rows).toHaveCount(13);
   await expect(end).toHaveText("13 из 13 ТС");
 
-  await page.getByRole("button", { name: "Все", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Норма", exact: true }).check();
   await expect(rows).toHaveCount(12);
   const search = page.getByRole("searchbox", { name: "Поиск в парке" });
   await search.fill("TEST-27");
