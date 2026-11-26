@@ -172,15 +172,18 @@ def recovery_fragments(question, fragments, selection, *, reconsider_sources=Fal
     # scattered across an entire table or the page's boilerplate.
     terms = set(lexical_terms(question))
     proposed = {p.fragment - 1 for p in selection.passages}
+    original = [hit for index, hit in enumerate(fragments) if index in proposed]
     if not reconsider_sources:
-        return [hit for index, hit in enumerate(fragments) if index in proposed]
+        return original
     def priority(item):
         index, hit = item
         lines = [terms.intersection(lexical_terms(line)) for line in hit["text"].splitlines()]
         best = max((len(set.union(*lines[i:i + 3])) for i in range(len(lines))), default=0)
         return (-best, index not in proposed, index)
-    ranked = sorted(enumerate(fragments), key=priority)
-    return [hit for _, hit in ranked[:5]]
+    ranked = sorted(((i, hit) for i, hit in enumerate(fragments) if i not in proposed), key=priority)
+    # A failed claim can be one part of a supported compound instruction.
+    # Keep those original pages and spend the remaining budget on alternatives.
+    return original + [hit for _, hit in ranked[:max(1, 5 - len(original))]]
 
 
 def unqualified_instruction(question, answer, fragments):
@@ -224,6 +227,9 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
     start = perf_counter()
     selected, used = [], 0
     for hit in fragments[:16]:
+        hit = instruction_window(hit)
+        if not hit["text"]:
+            continue
         size = len(hit["text"]) + 100
         if used + size <= 17000:
             selected.append(hit)
@@ -297,8 +303,9 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
             if subset:
                 lines = [{"fragment": i, "section": hit.get("section"), "lines": dict(enumerate(hit["text"].splitlines(), 1))}
                          for i, hit in enumerate(subset, 1)]
-                spans = ask(Selection, PROMPT + " Предпочти полный пункт с названием именно запрошенной детали "
-                            "и цельной инструкцией. Опусти похожие предписания для других операций.",
+                spans = ask(Selection, PROMPT + " Для каждого запрошенного действия найди его собственное "
+                            "предписание. Для одной установки нужны несколько пунктов, если вопрос охватывает "
+                            "разные детали или операции. Их цитаты могут находиться на соседних страницах.",
                             {"engine": engine, "question": question, "fragments": lines}, 300)
                 extracted = render_selection(engine, question, subset, spans)
                 if extracted:
@@ -311,6 +318,18 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
                         reply = extracted
     return reply, {"review": review, "selection": selection.model_dump(),
                    "elapsed_ms": round(1000 * (perf_counter() - start), 1), "prompt_tokens": prompt_tokens}
+
+
+def instruction_window(hit):
+    """Remove a trailing all-variants module imprint while preserving original line offsets."""
+    footer = re.search(r"(?im)^Действительно:[ \t]*Все[ \t]+[\w.-]*\d[\w.-]*[ \t]*\r?\n"
+                       r"Страница[ \t]+\d+[ \t]*(?:\r?\nРуководство по ремонту[ \t]*"
+                       r"(?:\r?\n(?:двигател[а-яё]*[ \t]+)?(?:[А-ЯЁA-Z]+[-–]\d[\w.-]*[, \t]*)+)?)?"
+                       r"[ \t\r\n]*\Z",
+                       hit["text"])
+    if not footer:
+        return hit
+    return hit | {"text": hit["text"][:footer.start()].rstrip()}
 
 
 def ground_answer(engine, question, fragments, selection, *, support=None):
