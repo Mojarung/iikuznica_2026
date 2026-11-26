@@ -7,6 +7,7 @@ from psycopg import Connection
 
 
 REVIEW_REASON = "ТОиР мог зарегистрировать заявку. Сверьте результат вручную перед повторной отправкой."
+DEAD_DELIVERY_REASON = "Очередь исчерпала попытки доставки. Проверьте заявку вручную."
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,17 @@ def deliver_event(connection: Connection, client: httpx.Client, url: str, event_
             (receipt.state, receipt.external_id, receipt.reason, ticket_id, version),
         )
     return receipt
+
+
+def mark_dead_delivery(connection: Connection, event_id: UUID, ticket_id: UUID, version: int) -> bool:
+    with connection.transaction():
+        return connection.execute(
+            """UPDATE tickets AS t SET state = 'review', outcome_reason = %s, updated_at = now()
+               FROM ticket_outbox AS o
+               WHERE t.id = %s AND t.version = %s AND t.state = 'queued'
+                 AND o.id = %s AND o.ticket_id = t.id AND o.ticket_version = t.version""",
+            (DEAD_DELIVERY_REASON, ticket_id, version, event_id),
+        ).rowcount == 1
 
 
 def review_expired(connection: Connection) -> int:
