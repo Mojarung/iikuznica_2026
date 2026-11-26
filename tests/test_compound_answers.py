@@ -34,3 +34,12 @@ def test_observation_comparison_requires_a_single_measurement_in_matching_units(
     assert not limit.compare_observation("Диаметр получился 25,05 мм.")
     assert not limit.compare_observation("Диаметр получился 25,06 см.")
     assert not limit.compare_observation("Получился 25,06 мм при образце 26 мм.")
+
+
+def test_matching_component_cannot_substitute_a_different_requested_property():
+    from app.knowledge.catalog import matches_reviewed_topic
+
+    hit = {"verified": True, "topics": ["температур", "антифриз"],
+           "section": "Рабочая температура", "answer_text": "Рабочая температура антифриза составляет 90 °C."}
+    assert matches_reviewed_topic(hit, "Какова рабочая температура антифриза?")
+    assert not matches_reviewed_topic(hit, "Антифриз смешали с водой. При какой температуре смесь закипит?")

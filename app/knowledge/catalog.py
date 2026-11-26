@@ -431,11 +431,34 @@ def reviewed_passages(manual_id):
     return sorted(originals + measured, key=lambda item: item[0])
 
 
+# The topic may appear in the fault history even though the mechanic asks about another property.
+REQUESTED_PROPERTIES = (
+    (r"зам[её]рз|замерза|замерз|кристаллизац", r"зам[её]рз|замерза|кристаллизац"),
+    (r"кипени|закип", r"кипени|закип"),
+    (r"диаметр", r"диаметр|⌀"),
+    (r"из какой стали|из какого материала", r"сталь|стали|материал|сплав"),
+    (r"момент\w*\s+(?:\S+\s+){0,2}затяж", r"момент|Н\s*[·⋅*]?\s*м\b"),
+    (r"сопротивлен", r"сопротивлен|Ом\b"),
+)
+
+
+def supports_requested_property(hit, question):
+    request = re.split(r"[.!?]\s+(?=[А-ЯЁ])", question.strip())[-1]
+    norm = hit.get("norm") or {}
+    answer = " ".join(str(value or "") for value in (
+        hit.get("section"), hit.get("answer_text"), norm.get("parameter"), norm.get("unit"), norm.get("condition"),
+    ))
+    return all(not re.search(asked, request, re.I) or re.search(supported, answer, re.I)
+               for asked, supported in REQUESTED_PROPERTIES)
+
+
 def matches_reviewed_topic(hit: dict, question: str) -> bool:
     topics = hit.get("topics")
     if not (hit.get("verified") and topics and all(re.search(topic, question, re.I) for topic in topics)):
         return False
-    return not hit.get("norm") or TechnicalNorm(**hit["norm"]).applies_to(question)
+    return supports_requested_property(hit, question) and (
+        not hit.get("norm") or TechnicalNorm(**hit["norm"]).applies_to(question)
+    )
 
 
 def normalize_engines(text: str) -> str:
