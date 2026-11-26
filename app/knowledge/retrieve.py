@@ -155,7 +155,7 @@ class Knowledge:
         version = self._version(fleet_id, engine)
         if version is None:
             return []
-        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-2-reviewed",
+        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-2-reviewed-library",
                        mode, limit, " ".join(question.casefold().split()))
         key = "manual-search:" + hashlib.sha256(json.dumps(key_context, ensure_ascii=False).encode()).hexdigest()
         try:
@@ -189,16 +189,30 @@ class Knowledge:
             ).points
         else:
             points = self.client.query_points(**params, query=sparse_query, using="words").points
-        candidates = (
+        candidates = [
             point.payload for point in points if point.payload
             and (matches_reviewed_topic(point.payload, question) or overlap(terms, point.payload))
-        )
+        ]
+        candidates.extend(hit for hit in self._reviewed(version, engine) if matches_reviewed_topic(hit, question))
         hits = unique_pages(sorted(candidates, key=lambda hit: not matches_reviewed_topic(hit, question)), limit)
         try:
             self.cache.setex(key, 180 + int(key[-2:], 16) % 60, json.dumps(hits, ensure_ascii=False))
         except RedisError:
             LOG.info("manual_search_cache_unavailable")
         return hits
+
+    @lru_cache(maxsize=32)
+    def _reviewed(self, version, engine):
+        criteria = scope_filter(engine)
+        criteria.must.append(models.FieldCondition(key="verified", match=models.MatchValue(value=True)))
+        hits = []
+        offset = None
+        while True:
+            points, offset = self.client.scroll(f"manuals_{version}", scroll_filter=criteria, limit=128,
+                                                offset=offset, with_payload=True, with_vectors=False)
+            hits.extend(point.payload for point in points if point.payload)
+            if offset is None:
+                return hits
 
     def find(self, fleet_id, engine, source_id):
         try:

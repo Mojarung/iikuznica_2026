@@ -10,10 +10,12 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, TRAVEL, VALVE_CLEARANCE, ReferenceChoice, cited_excerpt,
-    make_reply, make_verdict, mentioned_engines, ranked_excerpts,
+    combine_answers, make_reply, make_verdict, mentioned_engines, question_parts, ranked_excerpts,
 )
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
+from app.knowledge.norms import TechnicalNorm
+from app.knowledge.extract_norm import extract_norm_reply
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
 TICKET_REQUEST = re.compile(
@@ -193,13 +195,48 @@ class Agent:
         log.info("search_complete trace_id=%s seconds=%.4f hits=%d", state.get("trace_id"),
                  perf_counter() - start, len(candidates))
         reply = make_reply(state["engine"], candidates, question, automatic)
-        if not automatic and not reply.get("subject"):
-            excerpt = self.pick_excerpt(state, question, candidates)
+        compound = None
+        if not automatic and (parts := question_parts(question)):
+            compound = self.answer_parts(state, parts, candidates, question, reply)
+        if compound:
+            reply = compound
+        elif not automatic and not reply.get("subject"):
+            excerpt = (extract_norm_reply(state["engine"], question, candidates)
+                       or self.pick_excerpt(state, question, candidates))
             if excerpt:
                 reply = excerpt
         if not automatic and diagnosis.get("status") in {"normal", "check_failed"} and reply["text"] != NO_EVIDENCE:
             reply["text"] = "Справка по руководству. " + reply["text"]
         return {"reply": reply}
+
+    def answer_parts(self, state, parts, initial, question, full_reply):
+        replies = []
+        for part in parts:
+            try:
+                found = self.knowledge.search(state["fleet_id"], state["engine"], part)
+            except Exception as exc:
+                log.warning("part_search_unavailable trace_id=%s error=%s", state.get("trace_id"),
+                            type(exc).__name__)
+                found = []
+            candidates = {hit["source_id"]: hit for hit in [*found, *initial]}
+            # Keep operating restrictions from the full request when answering a subordinate clause.
+            compatible = [hit for hit in candidates.values()
+                          if not hit.get("norm") or TechnicalNorm(**hit["norm"]).applies_to(question)]
+            answer = make_reply(state["engine"], compatible, part)
+            if not answer.get("subject"):
+                answer = extract_norm_reply(state["engine"], part, compatible)
+            if not answer and full_reply.get("subject"):
+                source = full_reply["evidence"][0]
+                condition = (source.get("norm") or {}).get("condition", "")
+                if (re.fullmatch(r"при какой температуре(?: должно быть)?(?: по руководству)?", part, re.I)
+                        and re.search(r"°\s*[CС]", condition)):
+                    answer = full_reply
+                elif (re.fullmatch(r"что (?:делать|сделать)(?: дальше| с (?:ним|ней|так\w+ \w+))?", part, re.I)
+                      and "превышают верхний предел" in full_reply["text"]
+                      and re.search(r"при превышении предела", source.get("answer_text", ""), re.I)):
+                    answer = full_reply
+            replies.append(answer)
+        return combine_answers(replies)
 
     def pick_excerpt(self, state: Turn, question: str, candidates: list[dict]) -> dict | None:
         start = perf_counter()
