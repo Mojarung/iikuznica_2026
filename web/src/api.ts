@@ -13,6 +13,7 @@ export interface Check {
   confidence: number | null;
   signal_quality: Quality;
   model_version: string;
+  model_conflict?: string;
 }
 
 export interface Vehicle {
@@ -133,6 +134,7 @@ export const checkDate = (date: string) => dateFormat.format(new Date(date));
 export const scoreLabel = (value: number | null) => value === null ? "—" : decimal.format(value);
 export const confidenceMinimum = 0.50;
 export function unusableDiagnosis(diagnosis: Diagnosis) {
+  if (diagnosis.model_conflict) return "Ошибка модели";
   if (diagnosis.status === "check_failed" || diagnosis.signal_quality === "bad") return "Запись непригодна";
   if (diagnosis.confidence !== null && diagnosis.confidence < confidenceMinimum) return "Уверенность ниже порога";
   return null;

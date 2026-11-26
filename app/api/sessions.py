@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.agent.evidence import mentioned_engines, unusable_diagnosis_reason
 from app.api.dependencies import Profile, database, profile
-from app.integrations.ml import DiagnosisError
+from app.integrations.ml import DiagnosisError, diagnosis_conflict
 from app.knowledge.catalog import MANUALS
 from app.tickets import service
 
@@ -32,7 +32,7 @@ class Question(Version):
 
 
 def get_dialog(conn, user: Profile, dialog_id: UUID, *, locked=False):
-    query = """SELECT d.*, v.profile->>'engine_model' AS engine,
+    query = """SELECT d.*, v.profile->>'engine_model' AS engine, v.profile->>'fuel' AS fuel,
                       s.checked_at
                FROM dialogs d
                JOIN vehicles v USING (fleet_id, vehicle_id)
@@ -48,9 +48,12 @@ def get_dialog(conn, user: Profile, dialog_id: UUID, *, locked=False):
 
 def dialog_response(conn, row: dict):
     ticket = service.get(conn, row["fleet_id"], row["vehicle_id"], row["session_id"])
+    diagnosis = row["diagnosis"]
+    if diagnosis and (conflict := diagnosis_conflict(diagnosis, row["engine"], row["fuel"])):
+        diagnosis = diagnosis | {"model_conflict": conflict}
     return {key: row[key] for key in (
-        "dialog_id", "version", "vehicle_id", "session_id", "messages", "diagnosis", "pending",
-    )} | {"ticket": ticket}
+        "dialog_id", "version", "vehicle_id", "session_id", "messages", "pending",
+    )} | {"ticket": ticket, "diagnosis": diagnosis}
 
 
 @router.get("")
@@ -102,9 +105,10 @@ def read_dialog(
             (recover, "automatic" if recover else None, Jsonb(messages), dialog_id, row["version"]),
         ).fetchone()
         if stale and recover:
-            tasks.add_task(automatic_evidence, request.app, stale | {"engine": row["engine"]},
+            tasks.add_task(automatic_evidence, request.app, row | stale,
                            request.state.trace_id)
-        row = stale or row
+        if stale:
+            row |= stale
     return dialog_response(conn, row)
 
 
@@ -142,7 +146,8 @@ def run_graph(app, row, intent, trace_id, **updates):
         thread_id=f"{row['dialog_id']}:{row['version']}:{uuid4().hex}",
         trace_id=trace_id,
         previous_subject=previous.get("subject") if previous.get("role") == "assistant" else None,
-        **{key: row[key] for key in ("fleet_id", "owner", "vehicle_id", "session_id", "engine", "diagnosis") if key not in updates},
+        **{key: row[key] for key in ("fleet_id", "owner", "vehicle_id", "session_id", "engine", "fuel", "diagnosis")
+           if key not in updates},
         **updates,
     )
 
@@ -172,7 +177,7 @@ def automatic_evidence(app, row, trace_id):
 
 def require_ticket_diagnosis(row):
     diagnosis = row["diagnosis"] or {}
-    if reason := unusable_diagnosis_reason(diagnosis):
+    if reason := unusable_diagnosis_reason(diagnosis, row["engine"], row["fuel"]):
         raise HTTPException(422, reason)
     if diagnosis.get("status") != "anomaly":
         raise HTTPException(422, "Для черновика нужна аномалия в результате текущей проверки.")
@@ -205,6 +210,7 @@ def prepare_draft(conn, row):
         list(evidence.values()),
         conclusion=f"Инженерная гипотеза по записи — {diagnosis['anomaly_title']}. Нужна очная дефектовка.",
         operations=[item["operation"] for item in evidence.values()],
+        urgency=service.suggest_urgency(diagnosis["anomaly_type"], diagnosis.get("anomaly_score")),
     )
 
 
@@ -232,7 +238,9 @@ def history_reply(conn, row, question):
     if earlier and other and earlier["session_id"] != other.group().upper():
         text = f"Ближайшая предыдущая проверка — {earlier['session_id']}. Выберите нужную пару в истории."
     elif (not earlier or earlier["model_version"] != result["model_version"]
-            or earlier["anomaly_score"] is None or result["anomaly_score"] is None):
+            or earlier["anomaly_score"] is None or result["anomaly_score"] is None
+            or diagnosis_conflict(result, row["engine"], row["fuel"])
+            or diagnosis_conflict(earlier, row["engine"], row["fuel"])):
         text = "Для сравнения нужны два соседних годных замера одной версии модели."
     else:
         old, new = (f"{value:.2f}".replace(".", ",") for value in (earlier["anomaly_score"], result["anomaly_score"]))
@@ -269,7 +277,7 @@ def run_turn(
             result = run_graph(app, row, intent, trace_id, **({"question": body.question} if is_question else {}))
         diagnosis = result.get("diagnosis", row["diagnosis"])
         pending = (result["tool"] == "diagnose" and diagnosis["status"] == "anomaly"
-                   and not unusable_diagnosis_reason(diagnosis))
+                   and not unusable_diagnosis_reason(diagnosis, row["engine"], row["fuel"]))
         reply = result["reply"]
         if result.get("model_status"):
             reply = reply | {"model_status": result["model_status"]}
@@ -281,9 +289,9 @@ def run_turn(
                 except HTTPException as exc:
                     messages[-1] = assistant_message({"kind": "ticket", "text": exc.detail})
             updated = save_turn(conn, row, messages, diagnosis, pending)
-            response = dialog_response(conn, updated)
+            response = dialog_response(conn, row | updated)
         if pending:
-            tasks.add_task(automatic_evidence, app, updated | {"engine": row["engine"]}, trace_id)
+            tasks.add_task(automatic_evidence, app, row | updated, trace_id)
         return response
     except DiagnosisError as exc:
         release_turn(app.state.pool, row)
