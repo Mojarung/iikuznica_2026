@@ -100,6 +100,20 @@ def test_compound_sensor_excerpt_requires_both_placement_and_measurement():
     assert not ranked_excerpts("ЯМЗ-536", question, [hit | {"text": location}])[0]
 
 
+def test_position_excerpt_preserves_the_requested_equipment_variant():
+    from app.agent.evidence import ReferenceChoice, cited_excerpt
+
+    engine = "ЯМЗ-536"
+    question = "Механизм без дистанционной втулки. В какое отверстие установить фиксатор?"
+    passages = [dict(source_id="assembly", manual_id="yamz-536-rk", pdf_page=40, engine_scope=[engine],
+                     text="При наличии дистанционной втулки фиксатор устанавливают в нижнее отверстие.\n"
+                          "При отсутствии дистанционной втулки фиксатор устанавливают в верхнее отверстие.")]
+    assert cited_excerpt(engine, question, passages, ReferenceChoice(passage=1, start_line=1, end_line=1)) is None
+    assert "верхнее отверстие" in cited_excerpt(
+        engine, question, passages, ReferenceChoice(passage=1, start_line=2, end_line=2),
+    )["text"]
+
+
 def test_unsupported_driving_permission_is_refused():
     from app.agent.graph import Agent
     from app.config import Settings

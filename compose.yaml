@@ -17,6 +17,8 @@ x-app: &app
     REDIS_URL: redis://redis:6379/0
     MOCK_ML_URL: ${MOCK_ML_URL:-http://mock-ml:8000}
     MOCK_TOIR_URL: ${MOCK_TOIR_URL:-http://mock-toir:8000}
+    READER_MODEL: ${READER_MODEL:-}
+    READER_BASE_URL: ${READER_BASE_URL:-}
     LLM_MODEL: ${LLM_MODEL:-}
     LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434}
     LLM_API_KEY: ${LLM_API_KEY:-}
