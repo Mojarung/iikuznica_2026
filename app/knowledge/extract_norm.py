@@ -67,7 +67,7 @@ CONDITIONAL_PREFIX = re.compile(
 )
 EXCEPTION = re.compile(r"\s*(?:Кроме|Однако|Исключени|За\s+исключением|В\s+остальных)\b", re.I)
 REQUESTS_LIMIT = re.compile(r"\b(?:допустим|допуска|норматив|норм[аыеу]\b|предел)", re.I)
-INFLECTION_VARIANTS = {"крышек": "крышк", "фланец": "фланц"}
+INFLECTION_VARIANTS = {"крышек": "крышк", "прокладок": "прокладк", "фланец": "фланц"}
 SPRING_FREE = re.compile(r"\b(?:в\s+свободн\w*\s+состояни\w*|свободн\w*\s+длин\w*|без\s+нагрузки)\b", re.I)
 SPRING_LOADED = re.compile(r"\b(?:в\s+нагруженн\w*\s+состояни\w*|под\s+нагрузкой|под\s+действием\s+осевой\s+силы|"
                            r"при\s+(?:деформации|осевой\s+силе))\b", re.I)
@@ -78,6 +78,14 @@ PART_NUMBER = re.compile(rf"(?<![\w.-]){PART_CODE}(?![\w.-])", re.I)
 SPRING_POSITION = re.compile(r"\b(наружн|внутренн|верхн|нижн|лев|прав)[а-яё]*\b", re.I)
 SPRING_BEFORE_PART = re.compile(rf"{SPRING_POSITION.pattern}\s+(?:пружин\w*\s+)?$", re.I)
 TABLE_REFERENCE = re.compile(r"\b(?:таблиц\w*|табл\.)\s+(\d+(?:\.\d+)*)", re.I)
+PARTS_OPERATION = re.compile(r"\b(установк|сняти)\w*\b", re.I)
+PARTS_POSITIONS = re.compile(r"\b(?:позиц\w*|поз\.)\s*(?:№\s*)?(\d+(?:\s*(?:,|и)\s*\d+){1,5})", re.I)
+PARTS_MODULE = re.compile(r"^(?P<operation>Установка|Снятие)\s+(?P<assembly>[^.\n]{8,105})$", re.I | re.M)
+PARTS_HEADER = re.compile(r"^Таблица\s+\d+\s+Запасные части\s*\nНаименование\s+Обозначение/Код\s+Количество[^\n]*$", re.I | re.M)
+PARTS_ROW = re.compile(
+    r"(?P<item>[^\n()]{5,110})\s+\(поз\.\s*(?P<position>\d+)\)\s+"
+    r"(?P<part>\d{3,7}\.\d{5,8}(?:-\d{1,3})?)\s+(?P<count>\d+)\s+шт\.?", re.I,
+)
 SPRING_TABLE = re.compile(
     r"^Таблица[ \t]+(?P<number>\d+(?:\.\d+)*)[ \t]*[–—-][^\n]*\bпружин\w*[^\n]*\n"
     r"Обозначение\s+Наименование\s+Материал\s+"
@@ -352,6 +360,73 @@ def extract_spring_dimensions_reply(engine, question, candidates):
     heading = "Длина в свободном состоянии по чертежу" if free else "Длина под действием осевой силы по чертежу"
     rows = "\n".join(f"- {code} — {value}" for code, value in zip(requested, values, strict=True))
     return {"kind": "evidence", "subject": "extracted_norm", "text": f"{heading}.\n\n{rows}", "evidence": sources}
+
+
+def positioned_parts_request(question):
+    positions = PARTS_POSITIONS.search(question)
+    operations = {operation.lower() for operation in PARTS_OPERATION.findall(question)}
+    wanted = re.search(r"\b(?:номер\w*|обозначени\w*|артикул\w*)\b", question, re.I)
+    quantities = re.search(r"\b(?:сколько|количеств\w*)\b", question, re.I)
+    if positions and len(operations) == 1 and wanted and quantities:
+        return next(iter(operations)), tuple(dict.fromkeys(re.findall(r"\d+", positions[1])))
+    return None
+
+
+def extract_positioned_parts_reply(engine, question, candidates, request):
+    operation, positions = request
+    if len(positions) < 2 or TRAVEL.search(question) or mentioned_engines(question) - {engine}:
+        return None
+    requested = _terms(question)
+    pages = {}
+    for hit in candidates:
+        if _indexed_text(hit, engine):
+            key = hit["manual_id"], hit["pdf_page"], hit["source_sha256"]
+            pages.setdefault(key, {})[hit["source_id"]] = hit
+    claims = {}
+    for windows in pages.values():
+        for hit in windows.values():
+            if not (module := PARTS_MODULE.search(hit["text"])):
+                continue
+            module_terms = _terms(module["assembly"])
+            if not module["operation"].lower().startswith(operation) or not module_terms <= requested:
+                continue
+            entries = _table_lines(hit, windows, require_overlap=True)
+            text = "\n".join(line for _, _, line in entries)
+            for header in PARTS_HEADER.finditer(text):
+                offset = header.end() + 1
+                rows = {}
+                while row := PARTS_ROW.match(text, offset):
+                    position = row["position"]
+                    if position in rows:
+                        rows.clear()
+                        break
+                    rows[position] = row
+                    offset = row.end() + 1
+                if not set(positions) <= rows.keys():
+                    continue
+                selected = [rows[position] for position in positions]
+                if not all(_terms(row["item"]) <= requested for row in selected):
+                    continue
+                values = tuple((row["part"], row["count"]) for row in selected)
+                citations = (_table_sources(entries, text, module.start(), module.end())
+                             + _table_sources(entries, text, header.start(), max(row.end() for row in selected)))
+                claims.setdefault((module[0], values), citations)
+    if len(claims) != 1:
+        return None
+    (module, values), evidence = next(iter(claims.items()))
+    # A viewer opens one quote per source ID. Combine separate excerpts only when they
+    # are both contained in the same window, retaining original intermediate lines.
+    unique = {}
+    for source in evidence:
+        if previous := unique.get(source["source_id"]):
+            first = min(previous["quoted_lines"][0], source["quoted_lines"][0])
+            last = max(previous["quoted_lines"][1], source["quoted_lines"][1])
+            quote = "\n".join(source["text"].splitlines()[first - 1:last])
+            source = source | {"quote": quote, "quoted_lines": [first, last]}
+        unique[source["source_id"]] = source
+    lines = [f"- Позиция {position} — {part}, {count} шт." for position, (part, count) in zip(positions, values, strict=True)]
+    return {"kind": "evidence", "subject": "parts_table", "text": f"{module}.\n\n" + "\n".join(lines),
+            "evidence": list(unique.values())}
 
 
 def extract_pump_delivery_reply(engine, question, candidates):
