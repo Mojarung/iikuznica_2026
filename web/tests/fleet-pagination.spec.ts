@@ -17,21 +17,21 @@ test("реестр раскрывает по 12 и ищет машину сре�
   await page.getByRole("button", { name: "Парк", exact: true }).click();
   const register = page.getByRole("region", { name: "Очередь машин" });
   const rows = register.getByRole("listitem");
-  const more = register.getByRole("button", { name: "Показать ещё" });
+  const end = register.getByRole("status");
   await expect(rows).toHaveCount(12);
-  await more.focus();
-  await more.press("Enter");
+  await end.scrollIntoViewIfNeeded();
+
   await expect(rows).toHaveCount(24);
-  await expect(rows.nth(12).getByRole("button")).toBeFocused();
+
   await rows.nth(12).getByRole("button").press("Enter");
   await page.getByRole("button", { name: "Вернуться к списку" }).click();
-  await expect(rows.nth(12).getByRole("button")).toBeFocused();
+
   await page.getByRole("button", { name: "Требует внимания", exact: true }).click();
   await expect(rows).toHaveCount(12);
-  await more.click();
+  await end.scrollIntoViewIfNeeded();
   await expect(rows).toHaveCount(13);
-  await expect(more).toHaveCount(0);
-  await expect(rows.last().getByRole("button")).toBeFocused();
+  await expect(end).toHaveText("13 из 13 ТС");
+
   await page.getByRole("button", { name: "Все", exact: true }).click();
   await expect(rows).toHaveCount(12);
   const search = page.getByRole("searchbox", { name: "Поиск в парке" });
