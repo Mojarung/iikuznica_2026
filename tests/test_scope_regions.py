@@ -47,6 +47,38 @@ def test_piston_and_ring_descriptions_keep_common_scope_without_part_variants():
         assert coating in rank(piston_hits + ring_hits, engine, query)
 
 
+def test_common_cooling_regions_keep_complete_flow_conditions_without_drive_variants():
+    manual = MANUALS["zmz-4090-re-rk"]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires original PDF")
+    by_page = {}
+    with PdfDocument(path) as document:
+        for number in (58, 59, 60, 61, 62, 63):
+            with closing(document[number - 1]) as page:
+                rows = list(pdf_lines(page))
+                if number in (60, 63):
+                    assert not shared_procedures(manual, number, ZMZ_DIGEST, rows)
+                    continue
+                assert not shared_procedures(manual, number, ZMZ_DIGEST, rows[1:])
+                hits, _ = page_fragments(manual, page, number, ZMZ_DIGEST)
+                assert hits and all(hit["engine_scope"] == list(manual.engines) and not hit["verified"] for hit in hits)
+                by_page[number] = hits
+    thermostat = next(hit for hit in by_page[61] if "На холодном двигателе" in hit["text"])
+    flow = " ".join(thermostat["text"].split())
+    assert "основной клапан 2 термостата закрыт" in flow
+    assert "через открытый перепускной клапан 4 термостата в водяной насос по малому кругу, минуя радиатор" in flow
+    assert "начинает открываться" in flow and "перепускной клапан при этом закрыт" in flow
+    assert "через радиатор по большому кругу" in flow
+    assert any("штриховыми линиями показаны детали, устанавливаемые на автомобиле" in hit["text"]
+               for hit in by_page[58])
+    assert all("Опора вентилятора" not in hit["text"] for hit in by_page[62])
+    all_hits = [hit for hits in by_page.values() for hit in hits]
+    query = "Куда идёт охлаждающая жидкость на холодном двигателе и какие клапаны термостата открыты или закрыты?"
+    for engine in manual.engines:
+        assert rank(all_hits, engine, query)[0] == thermostat
+
+
 def test_common_assembly_regions_preserve_original_conditions_and_page_boundaries():
     manual = MANUALS["zmz-4090-re-rk"]
     path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
