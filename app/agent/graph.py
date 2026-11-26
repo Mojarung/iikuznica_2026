@@ -16,7 +16,7 @@ from app.agent.evidence import (
 )
 from app.agent.limitations import limitation_for
 from app.agent.quote_reader import read_quotes, reader_fragments
-from app.agent.refusal_reason import explain_external_fact, refusal_reason
+from app.agent.refusal_reason import explain_external_fact, refers_to_instance, refusal_reason
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
 from app.knowledge.norms import TechnicalNorm
@@ -210,32 +210,44 @@ class Agent:
                             type(exc).__name__)
         part_replies = self.answer_parts(state, parts, candidates, question, reply) if parts else []
         compound = combine_answers(part_replies)
+        record_checked = False
         if compound and all(part_replies):
             reply = compound
         elif not automatic and (parts or not reply.get("subject")):
             excerpt = (descriptive_table_answer(state["engine"], question, candidates)
                        or extract_norm_reply(state["engine"], question, candidates)
-                       or procedure_reply(state["engine"], question, candidates)
-                       or self.pick_excerpt(state, question, candidates))
+                       or procedure_reply(state["engine"], question, candidates))
+            if not excerpt and not compound and refers_to_instance(question):
+                record_checked = True
+                reason = refusal_reason(question) or self.case_record_reason(question, 8, state.get("trace_id"))
+                if reason:
+                    return {"reply": {"kind": "evidence", "text": reason, "evidence": []}}
+            excerpt = excerpt or self.pick_excerpt(state, question, candidates)
             reply = excerpt or compound or reply
         if not automatic and reply["text"].startswith(NO_EVIDENCE):
             # A related manual page cannot establish an instance-specific fact.
             reason = refusal_reason(state["question"])
             remaining = min(4.0, 24.0 - (perf_counter() - start))
-            if not reason and remaining >= 1 and self.settings.reader_model and self.model_slots.acquire(blocking=False):
-                try:
-                    reason = explain_external_fact(
-                        self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
-                        self.settings.reader_model, state["question"], remaining,
-                    )
-                except (ValueError, KeyError, httpx.HTTPError) as exc:
-                    log.info("missing_record_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
-                finally:
-                    self.model_slots.release()
+            if not reason and not record_checked and remaining >= 1:
+                reason = self.case_record_reason(state["question"], remaining, state.get("trace_id"))
             return {"reply": {"kind": "evidence", "text": reason or NO_EVIDENCE, "evidence": []}}
         if not automatic and diagnosis.get("status") in {"normal", "check_failed"}:
             reply["text"] = "Справка по руководству. " + reply["text"]
         return {"reply": reply}
+
+    def case_record_reason(self, question, timeout, trace):
+        if not self.settings.reader_model or not self.model_slots.acquire(blocking=False):
+            return None
+        try:
+            return explain_external_fact(
+                self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
+                self.settings.reader_model, question, timeout,
+            )
+        except (ValueError, KeyError, httpx.HTTPError) as exc:
+            log.info("missing_record_unavailable trace_id=%s error=%s", trace, type(exc).__name__)
+            return None
+        finally:
+            self.model_slots.release()
 
     def answer_parts(self, state, parts, initial, question, full_reply):
         replies = []
