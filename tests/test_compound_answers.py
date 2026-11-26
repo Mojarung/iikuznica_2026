@@ -17,8 +17,15 @@ def test_camshaft_citations_keep_the_shaft_and_fastener_from_the_question():
     assert not matches_reviewed_topic(source(336), torque.replace("М10", "М8"))
     assert not matches_reviewed_topic(source(337), "Как должен вращаться коленчатый вал после установки?")
 
+from app.agent.evidence import question_parts
 from app.agent.graph import Agent
 from app.config import Settings
+
+
+def test_compound_question_keeps_a_yes_no_clause_and_a_followup_instruction():
+    assert question_parts("Когда менять элемент и входит ли осмотр в ТО-2? Уточните также, нужен ли щуп.") == [
+        "Когда менять элемент", "входит ли осмотр в ТО-2", "Уточните также, нужен ли щуп.",
+    ]
 
 
 def test_each_subquestion_retrieves_and_cites_its_own_reviewed_passage():
@@ -124,3 +131,30 @@ def test_torque_for_unidentified_fastener_requests_its_designation():
         )
     assert result["tool"] == "refuse"
     assert "обозначение" in result["reply"]["text"] and "крепежа" in result["reply"]["text"]
+
+
+def test_compound_request_separates_location_from_the_other_operation():
+    from app.agent.evidence import question_parts
+
+    assert question_parts("Чем промыть перепускной клапан и куда поставить кольцо?") == [
+        "Чем промыть перепускной клапан", "куда поставить кольцо",
+    ]
+
+
+def test_clearance_tabulation_does_not_answer_the_requested_turn():
+    from app.knowledge.catalog import supports_requested_property
+
+    question = "На какую долю оборота провернуть вал при регулировке клапанов?"
+    assert not supports_requested_property({"answer_text": "Тепловой зазор 0,25–0,30 мм."}, question)
+    assert supports_requested_property({"answer_text": "После закрытия клапана довернуть на 1/4 оборота."}, question)
+
+
+def test_conditional_part_applicability_requires_document_question_and_exact_identifier():
+    from app.agent.evidence import conditional_catalogue_reply
+
+    quote = "Прибор 1222.44556 ставится на все двигатели первой версии и только на часть второй."
+    hit = {"text": quote, "engine_scope": ["версия 1", "версия 2"], "conditional_engine_scope": ["версия 2"]}
+    question = "На какие двигатели согласно руководству ставят прибор 1222.44556?"
+    assert conditional_catalogue_reply("версия 2", question, [hit])["evidence"][0]["quote"] == quote
+    assert conditional_catalogue_reply("версия 3", question, [hit]) is None
+    assert conditional_catalogue_reply("версия 2", "Стоит ли прибор 1222.44556 на моей машине?", [hit]) is None

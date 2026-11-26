@@ -5,7 +5,8 @@ from pydantic import BaseModel, Field
 
 from app.integrations.ml import diagnosis_conflict
 from app.knowledge.catalog import (
-    MANUALS, VALVE_TOPIC, YAMZ_236_COLD_CLEARANCE, YAMZ_236_VALVE_PAGES, applicable_engines, matches_reviewed_topic,
+    MANUALS, ROTATION_AMOUNT, VALVE_TOPIC, YAMZ_236_COLD_CLEARANCE, YAMZ_236_VALVE_PAGES, applicable_engines,
+    catalogue_scope_question, matches_reviewed_topic,
     supports_requested_property,
 )
 from app.knowledge.norms import TechnicalNorm
@@ -44,7 +45,7 @@ SHORT_ENGINE = re.compile(
 VALVE, CLEARANCE = (re.compile(pattern, re.I) for pattern in VALVE_TOPIC)
 OTHER_TOPIC = re.compile(
     r"давлен|редукцион|предохранительн|перепускн|обратн|работающ|на\s+ходу|"
-    r"момент\s+затяж|диамет|износ\s+сед|подбор\s+детал", re.I,
+    r"момент\s+затяж|диамет|износ\s+сед|подбор\s+детал|" + ROTATION_AMOUNT, re.I,
 )
 TEMPERATURE_FOLLOW_UP = re.compile(
     r"^(?:а\s+)?(?:(?:можно\s+(?:ли\s+)?)?на\s+(?:горячем|прогретом|холодном)(?:\s+двигателе)?|"
@@ -100,7 +101,8 @@ TIME_ORDER = re.compile(r"\b(?:до|перед|после|во\s+время)\b",
 
 CLAUSE_BREAK = re.compile(
     r"(?:\s+(?:и|а)\s+|\?\s+)(?=(?:(?:при|до|в|из|с|от|на)\s+како|"
-    r"как\w*\b|что\b|где\b|когда\b|сколько\b|чем\b|зачем\b|почему\b))", re.I,
+    r"как\w*\b|что\b|где\b|куда\b|когда\b|сколько\b|чем\b|зачем\b|почему\b|"
+    r"[а-яё]+\s+ли\b|(?:уточните|укажите|назовите|добавьте)\s+(?:также|ещ[её])\b))", re.I,
 )
 
 
@@ -297,6 +299,26 @@ def yamz_236_valve_reply(candidates, automatic):
             answer += " Для сверки условий ремонтного руководства недостаточно подтверждённых страниц."
     return {"kind": "evidence", "subject": VALVE_CLEARANCE, "text": answer,
             "evidence": [source | {"quote": source.get("text", "")} for source in sources]}
+
+
+def conditional_catalogue_reply(engine, question, candidates):
+    if not catalogue_scope_question(question):
+        return None
+    part_numbers = set(re.findall(r"\b\d{4,7}\.\d{3,8}\b", question))
+    if len(part_numbers) != 1:
+        return None
+    part_number, = part_numbers
+    choices = {}
+    for hit in candidates:
+        quote = hit.get("text", "")
+        if (engine in hit["engine_scope"] and hit.get("conditional_engine_scope")
+                and part_number in re.findall(r"\b\d{4,7}\.\d{3,8}\b", quote)):
+            choices.setdefault(quote, hit | {"quote": quote, "quoted_lines": [1, quote.count("\n") + 1]})
+    if len(choices) == 1:
+        quote, hit = next(iter(choices.items()))
+        return {"kind": "evidence", "subject": "catalogue_scope", "text": f"По руководству. «{quote}»",
+                "evidence": [hit]}
+    return None
 
 
 def make_reply(engine: str, candidates: list[dict], question: str, automatic=False) -> dict:

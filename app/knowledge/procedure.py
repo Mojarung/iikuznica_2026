@@ -5,8 +5,9 @@ import re
 from collections import Counter
 
 from app.agent.evidence import ENGINE, POSITION_QUESTION, SHORT_ENGINE, TRAVEL, mentioned_engines
+from app.agent.quote_reader import compare_measured_difference
 from app.knowledge.catalog import MANUALS, applicable_engines
-from app.knowledge.extract_norm import CONDITIONAL_PREFIX, CONTEXT, EXCEPTION, _applicable, _is_start, _terms
+from app.knowledge.extract_norm import CONDITIONAL_PREFIX, CONTEXT, EXCEPTION, _applicable, _indexed_text, _is_start, _terms
 
 
 ACTIONS = (
@@ -72,6 +73,12 @@ INSTALLATION = re.compile(r"(?m)^\d{1,2}[.)]\s+(?P<header>[А-ЯЁ][^\n:]{8,180}
 INSTALL_BULLET = re.compile(r"(?m)^[-–•][ \t]+(?P<instruction>(?:установ|встав|запрессу)\w*[^;.!?]{15,410}[;.])",
                             re.I)
 INSTALL_LOCATION = re.compile(r"\b(?:установ|встав|запрессу)\w*(?:\s+[а-яё-]+){0,12}\s+(?:в|на|к)\s+[а-яё-]+", re.I)
+CENTERING_STEP = re.compile(
+    r"^\d{1,2}[.)]?[ \t]+Установить\s+(?P<assembly>[^,\n]{10,135}),\s*"
+    r"центриру\w*\s+\w+\s+по\s+(?:\d{1,2}|одн\w*|дв[ауео]\w*|тр[иеё]\w*|четыр\w*)\s+"
+    r"штифт\w*(?:\s*\(\d+\))?\s*(?:[Ø⌀]\s*|диаметром\s+)?\d+(?:[.,]\d+)?\s*мм,\s*"
+    r"ввернув\s+[\s\S]{12,380}?\bпредварительно\s+от\s+руки\.", re.I | re.M,
+)
 REPEATED_OPERATION = re.compile(r"\b(?:повторить|повторять|повторн\w*)\s+(?P<operation>[а-яё-]{3,40})\b", re.I)
 RETRY_TIMING = re.compile(r"\b(?:когда|через\s+сколько|какой\s+интервал)\b", re.I)
 ATTEMPT_COUNT = re.compile(r"\b(?P<count>\d{1,2}|одн\w*|дв[ауе]\w*|тр[иеё]\w*|четыр\w*|пят\w*|шест\w*)"
@@ -90,6 +97,26 @@ TORQUE_STAGES = re.compile(
     r"[-–•]\s+окончательн\w*(?P<final>[^.;!?]{6,160})\.", re.M | re.I,
 )
 TORQUE_VALUE = re.compile(r"\b(?:от\s+)?\d+(?:,\d+)?(?:\s*(?:[-–…]|до)\s*\d+(?:,\d+)?)?\s*Н\s*[·⋅*]?\s*м\b", re.I)
+
+
+SERVICE_LEVEL = re.compile(r"\bТО\s*[-–—]\s*(\d+)\b", re.I)
+SERVICE_INCLUSION_REQUEST = re.compile(r"\b(?:входит\s+ли|включа\w*\s+ли|весь\s+перечень|все\s+операции)\b", re.I)
+EARLY_SERVICE = re.compile(r"\b(?:до\s+очередн\w*|раньше\s+очередн\w*|досрочн\w*|не\s+дожидаясь)\b", re.I)
+SERVICE_SECTION = re.compile(
+    r"^(?P<heading>[^\n.]{6,110}ТЕХНИЧЕСКОЕ\s+ОБСЛУЖИВАНИЕ\s*\(ТО[-–—](?P<level>\d+)\))\s*\n"
+    r"\d+[.)][ \t]+Выполнить\s+все\s+(?:операции|работы)\s+ТО[-–—](?P<included>\d+)\.\s*\n"
+    r"\d+[.)][ \t]+Заменить\s+(?P<part>[^.?!]{12,170})\.\s*"
+    r"(?P<exception>При\s+[^.?!]{10,250}\bне\s+дожидаясь\s+[^.?!]{12,150}\.)", re.M | re.I,
+)
+LENGTH_DIFFERENCE = re.compile(
+    r"(?P<quote>Разница\s+в\s+длине\s+(?P<part>[^.!?]{4,110}?)\s+допускается\s+"
+    r"не\s+более\s+\d+(?:[.,]\d+)?\s+мм\.)", re.I,
+)
+IDLE_CHECK = re.compile(
+    r"^\d+[.)][ \t]+Двигатель\s+работает\s+[^.;!?]{8,110}\bхолостого\s+хода\s+"
+    r"[^.;!?]{0,25}\d+[ \t]+мин(?:\s*[-−]1|⁻¹)\s*\.\s*"
+    r"Проверить\s+герметичность\s+[^.;!?]{25,380}\.", re.M | re.I,
+)
 
 
 def _operation(text):
@@ -204,6 +231,36 @@ def _installation_source(engine, question, hits):
                 choices.setdefault(" ".join(quote.split()), (quote, hit | {
                     "quote": source_quote, "quoted_lines": [first, first + source_quote.count("\n")],
                 }))
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
+def _centering_source(engine, question, candidates):
+    if not (re.search(r"\bцентриру\w*\b", question, re.I)
+            and re.search(r"\b(?:вворач\w*|вверн\w*|креп[её]ж\w*)\b", question, re.I)
+            and re.search(r"\bдиаметр\w*\b", question, re.I)):
+        return None
+    query_terms = _objects(question)
+    choices = {}
+    for hit in candidates:
+        if not _indexed_text(hit, engine):
+            continue
+        scope_hit = hit
+        if footer := MANUAL_FOOTER.search(hit["text"]):
+            # The current module declares its covered variants explicitly. An inherited
+            # heading from a preceding module cannot narrow that declaration.
+            if engine in mentioned_engines(hit["text"][footer.start():]):
+                scope_hit = hit | {"section": "", "text": hit["text"][:footer.start()]}
+        if not _applicable(scope_hit, engine):
+            continue
+        for match in CENTERING_STEP.finditer(hit["text"]):
+            components = _objects(re.sub(r"\(\d+\)", "", match["assembly"]))
+            quote = match[0]
+            if len(components) < 2 or not components <= query_terms:
+                continue
+            first = hit["text"].count("\n", 0, match.start()) + 1
+            choices.setdefault(" ".join(quote.split()), hit | {
+                "quote": quote, "quoted_lines": [first, first + quote.count("\n")],
+            })
     return next(iter(choices.values())) if len(choices) == 1 else None
 
 
@@ -337,8 +394,76 @@ def _procedure(source, *, rendered_quote=None):
             "evidence": [source]}
 
 
+def _service_plan_source(question, hits):
+    levels = set(SERVICE_LEVEL.findall(question))
+    if len(levels) != 2 or not SERVICE_INCLUSION_REQUEST.search(question) or not EARLY_SERVICE.search(question):
+        return None
+    terms = _terms(question)
+    choices = {}
+    for hit in hits:
+        for match in SERVICE_SECTION.finditer(hit["text"]):
+            part = _terms(match["part"]) - _terms("фильтрующий")
+            if len(part) < 2 or not part <= terms or {match["level"], match["included"]} != levels:
+                continue
+            quote = match[0]
+            line = hit["text"].count("\n", 0, match.start()) + 1
+            choices.setdefault(" ".join(quote.split()), hit | {
+                "quote": quote, "quoted_lines": [line, line + quote.count("\n")],
+            })
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
+def _measured_comparison(engine, question, candidates):
+    if not re.search(r"\bразниц\w*\s+в\s+длине\b", question, re.I):
+        return None
+    subject = _terms(question)
+    choices = {}
+    for hit in candidates:
+        if not _indexed_text(hit, engine):
+            continue
+        for match in LENGTH_DIFFERENCE.finditer(hit["text"]):
+            part = _terms(match["part"]) - _terms("одного")
+            if len(part) < 2 or not part <= subject:
+                continue
+            prefix = hit["text"][:match.start()]
+            steps = list(re.finditer(r"^\d+(?:\.\d+)+\s+(?=[А-ЯЁ])", prefix, re.M))
+            start = steps[-1].start() if steps else match.start()
+            quote = hit["text"][start:match.end()]
+            if re.search(r"двухручь\w*", question, re.I) and not re.search(r"двухручь\w*", quote, re.I):
+                continue
+            if engine not in applicable_engines(MANUALS[hit["manual_id"]], quote, hit["pdf_page"]):
+                continue
+            if comparison := compare_measured_difference(question, match["quote"]):
+                first = hit["text"].count("\n", 0, start) + 1
+                choices.setdefault(" ".join(quote.split()), (comparison, hit | {
+                    "quote": quote, "quoted_lines": [first, first + quote.count("\n")],
+                }))
+    if len(choices) == 1:
+        comparison, source = next(iter(choices.values()))
+        return {"kind": "evidence", "subject": "procedure", "text": comparison, "evidence": [source]}
+    return None
+
+
+def _idle_check_source(question, hits):
+    if not re.search(r"\b(?:на\s+каки\w*\s+оборот\w*|при\s+какой\s+частоте)\b", question, re.I):
+        return None
+    required = _terms(question) & _terms("турбокомпрессор соединение воздух выпуск герметичность топливо ресивер")
+    if len(required) < 3:
+        return None
+    choices = {}
+    for hit in hits:
+        for match in IDLE_CHECK.finditer(hit["text"]):
+            if required <= _terms(match[0]):
+                first = hit["text"].count("\n", 0, match.start()) + 1
+                choices.setdefault(" ".join(match[0].split()), hit | {
+                    "quote": match[0], "quoted_lines": [first, first + match[0].count("\n")],
+                })
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
 def procedure_reply(engine, question, candidates):
-    if (not (REQUEST.search(question) or RETRY_TIMING.search(question)) or CASE.search(question) or TRAVEL.search(question)
+    if (not (REQUEST.search(question) or RETRY_TIMING.search(question) or LENGTH_DIFFERENCE.search(question))
+            or CASE.search(question) or TRAVEL.search(question)
             or mentioned_engines(question) - {engine}):
         return None
     question = ENGINE.sub(" ", SHORT_ENGINE.sub(" ", question))
@@ -350,10 +475,18 @@ def procedure_reply(engine, question, candidates):
     if installation := _installation_source(engine, question, hits):
         quote, source = installation
         return _procedure(source, rendered_quote=" ".join(quote.split()))
+    if centering := _centering_source(engine, question, candidates):
+        return _procedure(centering, rendered_quote=" ".join(centering["quote"].split()))
     if retry := _retry_source(engine, question, hits):
         return _procedure(retry, rendered_quote=" ".join(retry["quote"].split()))
     if torque := _torque_stages_source(engine, question, hits):
         return _procedure(torque, rendered_quote=" ".join(torque["quote"].split()))
+    if maintenance := _service_plan_source(question, hits):
+        return _procedure(maintenance, rendered_quote=" ".join(maintenance["quote"].split()))
+    if comparison := _measured_comparison(engine, question, candidates):
+        return comparison
+    if idle := _idle_check_source(question, hits):
+        return _procedure(idle, rendered_quote=" ".join(idle["quote"].split()))
     operations, objects = _operation(question), _objects(question)
     if len(operations) != 1 or not objects:
         return None
