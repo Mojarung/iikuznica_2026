@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   api, ApiError, dialogPath, type Evidence, post, type Profile, type Ticket,
-  ticketStateLabel, type Urgency, urgencyLabel,
+  ticketStateLabel, type Urgency, urgencyLabel, urgencyRecommendation,
 } from "./api";
 
 function editFields(ticket: Ticket) {
@@ -17,17 +17,24 @@ function nonemptyLines(value: string) {
   return value.split("\n").map((item) => item.trim()).filter(Boolean);
 }
 
-export function TicketPreview({ profile, dialogId, ticket, evidence, openSource, onChange }: {
+export function TicketPreview({
+  profile, dialogId, dialogVersion, warning, confirmationDisabled, ticket, evidence, openSource, onChange, onRefresh,
+}: {
   profile: Profile;
   dialogId: string;
+  dialogVersion: number;
+  warning: boolean;
+  confirmationDisabled: boolean;
   ticket: Ticket;
   evidence: Evidence[];
   openSource: (source: Evidence, opener: HTMLButtonElement) => void;
   onChange: (ticket: Ticket) => void;
+  onRefresh: () => void;
 }) {
   const [fields, setFields] = useState(() => editFields(ticket));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [acknowledgedVersion, setAcknowledgedVersion] = useState<number>();
   const lock = useRef(false);
   const latestChange = useRef(onChange);
   latestChange.current = onChange;
@@ -37,7 +44,9 @@ export function TicketPreview({ profile, dialogId, ticket, evidence, openSource,
   const saved = editFields(ticket);
   const dirty = fields.conclusion !== saved.conclusion || fields.urgency !== saved.urgency
     || fields.operations !== saved.operations || fields.spareParts !== saved.spareParts;
-  const complete = Boolean(fields.conclusion.trim()) && nonemptyLines(fields.operations).length > 0;
+  const validConclusion = Boolean(fields.conclusion.trim());
+  const supportedOperations = ticket.references.length > 0 && nonemptyLines(fields.operations).length > 0;
+  const warningAcknowledged = acknowledgedVersion === dialogVersion;
 
   useEffect(() => {
     if (!inFlight) return;
@@ -73,7 +82,10 @@ export function TicketPreview({ profile, dialogId, ticket, evidence, openSource,
             operations: nonemptyLines(fields.operations), spare_parts: nonemptyLines(fields.spareParts),
           }),
         })
-        : await api<Ticket>(profile, base + "/" + action, post({ version: ticket.version }));
+        : await api<Ticket>(profile, base + "/" + action, post({
+          version: ticket.version,
+          ...(action === "confirm" && warning ? { warning_acknowledged: warningAcknowledged, dialog_version: dialogVersion } : {}),
+        }));
       onChange(updated);
       setFields(editFields(updated));
     } catch (failure) {
@@ -93,7 +105,7 @@ export function TicketPreview({ profile, dialogId, ticket, evidence, openSource,
 
   function save(event: FormEvent) {
     event.preventDefault();
-    if (dirty && complete) void write("save");
+    if (dirty && validConclusion) void write("save");
   }
 
   return <section className="panel ticket-panel" aria-labelledby="ticket-heading">
@@ -105,11 +117,11 @@ export function TicketPreview({ profile, dialogId, ticket, evidence, openSource,
     </div>
     <p className="context-label">{ticket.vehicle_id} · {ticket.session_id} · {ticket.anomaly_type}</p>
     {ticket.state === "review" &&
-      <p>Сверьте регистрацию с диспетчером ТОиР. Номер появится после подтверждения регистрации.</p>}
+      <p>Сверьте регистрацию с диспетчером ТОиР перед любыми дальнейшими действиями с заявкой.</p>}
     {ticket.state === "rejected" && <p>ТОиР отклонила заявку. Проверьте результат с диспетчером.</p>}
     <form onSubmit={save}>
       <div className="ticket-fields">
-        <label>Заключение
+        <label>Заключение механика
           <textarea rows={3} value={editable ? fields.conclusion : ticket.conclusion} readOnly={!editable}
             required onChange={(event) => setFields({ ...fields, conclusion: event.target.value })}/>
         </label>
@@ -119,10 +131,11 @@ export function TicketPreview({ profile, dialogId, ticket, evidence, openSource,
             {(Object.keys(urgencyLabel) as Urgency[]).map((urgency) =>
               <option value={urgency} key={urgency}>{urgencyLabel[urgency]}</option>)}
           </select>
+          <small>{urgencyRecommendation[editable ? fields.urgency : ticket.urgency]}</small>
         </label>
         <label>Операции
           <textarea rows={3} value={editable ? fields.operations : saved.operations} readOnly={!editable}
-            placeholder="По одной операции на строку" required
+            placeholder="По одной операции на строку"
             onChange={(event) => setFields({ ...fields, operations: event.target.value })}/>
         </label>
         <label>Запчасти
@@ -132,11 +145,15 @@ export function TicketPreview({ profile, dialogId, ticket, evidence, openSource,
         </label>
       </div>
       <h3>Основания</h3>
-      {!ticket.references.length && <p className="muted">Добавьте применимые основания в диалоге.</p>}
+      {!ticket.references.length && <p className="muted">
+        Для этого двигателя и предполагаемого узла не найдена подтверждённая страница с операциями.
+        Для дефектовки вне сервиса передайте ответственному механику запись и описание признака.
+        Перечень работ определит механик после очной проверки.
+      </p>}
       <ul className="references">
         {ticket.references.map((reference) => {
-          const source = evidence.find((entry) => entry.manual === reference.manual
-            && entry.pdf_page === reference.pdf_page);
+          const source = evidence.find((entry) => reference.source_id ? entry.source_id === reference.source_id
+            : entry.manual === reference.manual && entry.pdf_page === reference.pdf_page);
           const label = reference.manual + " · PDF " + reference.pdf_page;
           return <li key={label}>{source
             ? <button type="button" className="text-button"
@@ -147,11 +164,19 @@ export function TicketPreview({ profile, dialogId, ticket, evidence, openSource,
       {error && <p className="error" role="alert">{error}</p>}
       {editable && <>
         {dirty && <p className="muted" role="status">Сохраните изменения, чтобы подтвердить отправку этой версии.</p>}
+        {warning && <label>
+          <input type="checkbox" checked={warningAcknowledged} disabled={busy || confirmationDisabled}
+            onChange={(event) => setAcknowledgedVersion(event.target.checked ? dialogVersion : undefined)}/>
+          Запись с помехами. Подтверждаю, что учёл предупреждение.
+        </label>}
         <div className="ticket-actions">
-          <button type="submit" className="secondary" disabled={busy || !dirty || !complete}>Сохранить изменения</button>
+          <button type="submit" className="secondary" disabled={busy || !dirty || !validConclusion}>Сохранить изменения</button>
           <button type="button" className="primary"
-            disabled={busy || dirty || !complete || !ticket.references.length}
+            disabled={busy || confirmationDisabled || dirty || !validConclusion || !supportedOperations
+              || (warning && !warningAcknowledged)}
             onClick={() => void write("confirm")}>Подтвердить отправку</button>
+          <button type="button" className="text-button" disabled={busy || confirmationDisabled}
+            onClick={onRefresh}>Обновить основания</button>
           <button type="button" className="text-button" disabled={busy}
             onClick={() => void write("cancel")}>Отменить заявку</button>
         </div>

@@ -6,7 +6,7 @@ class Manuals:
     def search(self, fleet_id, engine, question, **kwargs):
         page = 31 if engine == "ЯМЗ-236М2" else 173
         return [{
-            "source_id": f"page-{page}", "manual_id": f"manual-{page}",
+            "source_id": f"page-{page}", "manual_id": "yamz-236-re" if page == 31 else "yamz-536-re",
             "manual": f"РЭ {engine}", "revision": "1", "pdf_page": page,
             "engine_scope": [engine], "section": "Клапанный механизм",
             "text": "Регулировку зазоров выполняют на холодном двигателе.",
@@ -56,6 +56,48 @@ def test_reference_routes_without_call_to_ml(engine, page):
                             session_id="S-0009", engine=engine, question="Как проверить зазор клапанов?")
         assert result["tool"] == "search_manuals"
         assert result["reply"]["evidence"][0]["pdf_page"] == page
+
+
+def test_compound_valve_timing_displays_the_three_verified_contexts_without_adding_repair_operations():
+    from app.agent.graph import Agent
+    from app.config import Settings
+    from app.knowledge.catalog import VISUALLY_VERIFIED, YAMZ_236_VALVE_PAGES
+
+    class ValveManuals:
+        def search(self, fleet_id, engine, question, **kwargs):
+            return [{"source_id": str(page), "manual_id": manual, "pdf_page": page,
+                     "engine_scope": [engine], "verified": True, "fault_code": proof.fault_code,
+                     "answer_text": proof.answer}
+                    for manual, page in reversed(YAMZ_236_VALVE_PAGES)
+                    for proof in [VISUALLY_VERIFIED[manual, page]]]
+
+    with httpx.Client() as client:
+        agent = Agent(Settings(llm_model=None), client, ValveManuals())
+        context = dict(fleet_id="demo", vehicle_id="B418HK98", session_id="S-0009", engine="ЯМЗ-236М2")
+        reply = agent.turn("question", **context,
+                           question="Какой тепловой зазор клапанов и когда его проверять?")["reply"]
+        automatic = agent.turn("automatic", **context, diagnosis={"anomaly_type": "F01"})["reply"]
+    assert [(hit["manual_id"], hit["pdf_page"]) for hit in reply["evidence"]] == list(YAMZ_236_VALVE_PAGES)
+    assert "недостаточно" not in reply["text"].lower()
+    assert reply["text"].count("противоречат") == 1
+    assert "менее чем через 15 минут" in reply["text"]
+    assert reply["text"].count("не ранее чем через 15 минут") == 2
+    assert "не подтверждает остывание" in reply["text"] and "производителя" in reply["text"]
+    assert [(hit["pdf_page"], hit["fault_code"]) for hit in automatic["evidence"]] == [(31, "F01")]
+    assert "на холодном двигателе" in automatic["text"] and "15 минут" not in automatic["text"]
+
+
+def test_compound_sensor_excerpt_requires_both_placement_and_measurement():
+    from app.agent.evidence import ranked_excerpts
+
+    question = "Где на коллекторе установлен датчик и какие параметры он передает контроллеру?"
+    location = "Датчик размещен на впускном коллекторе."
+    purpose = "Датчик предназначен для измерения контроллером давления и температуры воздуха:"
+    hit = {"source_id": "sensor", "manual_id": "yamz-536-re", "pdf_page": 30,
+           "engine_scope": ["ЯМЗ-536"], "text": f"{location}\n{purpose}"}
+    ranked, _ = ranked_excerpts("ЯМЗ-536", question, [hit])
+    assert ranked[0][2]["evidence"][0]["quote"] == f"{location}\n{purpose}"
+    assert not ranked_excerpts("ЯМЗ-536", question, [hit | {"text": location}])[0]
 
 
 def test_unsupported_driving_permission_is_refused():

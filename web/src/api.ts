@@ -64,6 +64,7 @@ export interface Evidence {
 export const evidenceLabel = (source: Evidence) => source.verified === true ? "Основание" : "Фрагмент для сверки";
 
 export interface Reference {
+  source_id?: string;
   manual: string;
   pdf_page: number;
 }
@@ -103,6 +104,11 @@ export const outcome: Record<Status, { title: string; next: string; icon: string
   check_failed: { title: "Запись непригодна", next: "Повторить запись и выбрать новую проверку.", icon: "↻" },
 };
 export const urgencyLabel: Record<Urgency, string> = { low: "Низкая", medium: "Средняя", high: "Высокая" };
+export const urgencyRecommendation: Record<Urgency, string> = {
+  high: "Рекомендуем дефектовку до рейса.",
+  medium: "Рекомендуем дефектовку на ближайшем ТО. До него наблюдайте за признаком.",
+  low: "Рекомендуем повторно оценить признак на следующей проверке.",
+};
 export const ticketStateLabel: Record<TicketState, string> = {
   draft: "Черновик",
   queued: "Ожидает отправки",
@@ -125,6 +131,12 @@ const dateFormat = new Intl.DateTimeFormat("ru-RU", {
 const decimal = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 export const checkDate = (date: string) => dateFormat.format(new Date(date));
 export const scoreLabel = (value: number | null) => value === null ? "—" : decimal.format(value);
+export const confidenceMinimum = 0.50;
+export function unusableDiagnosis(diagnosis: Diagnosis) {
+  if (diagnosis.status === "check_failed" || diagnosis.signal_quality === "bad") return "Запись непригодна";
+  if (diagnosis.confidence !== null && diagnosis.confidence < confidenceMinimum) return "Уверенность ниже порога";
+  return null;
+}
 export const dialogPath = (id: string) => "/dialogs/" + encodeURIComponent(id);
 export const vehiclePath = (id: string) => "/fleet/" + encodeURIComponent(id);
 
