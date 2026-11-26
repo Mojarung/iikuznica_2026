@@ -12,7 +12,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool, PoolTimeout
 
 from app.config import Settings
-from app.tickets.dispatch import deliver_event, review_expired
+from app.tickets.dispatch import deliver_event, mark_dead_delivery, review_expired
 
 
 LOG = logging.getLogger(__name__)
@@ -113,6 +113,21 @@ def consume_one(connection, channel, client, url: str, queue: str = QUEUE) -> bo
     return True
 
 
+def consume_dead_one(connection, channel, queue: str = QUEUE) -> bool:
+    method, _, body = channel.basic_get(f"{queue}.dead", auto_ack=False)
+    if method is None:
+        return False
+    try:
+        event_id, ticket_id, version, trace_id = _decode_event(body)
+    except ValueError:
+        LOG.warning("outbox_unmatched_dead_letter")
+    else:
+        if mark_dead_delivery(connection, event_id, ticket_id, version):
+            LOG.warning("outbox_exhausted trace_id=%s event_id=%s", trace_id, event_id)
+    channel.basic_ack(method.delivery_tag)
+    return True
+
+
 def _run(role: str, settings: Settings, pool: ConnectionPool, client: httpx.Client) -> None:
     params = pika.URLParameters(settings.rabbitmq_url)
     params.socket_timeout = 3
@@ -136,6 +151,8 @@ def _run(role: str, settings: Settings, pool: ConnectionPool, client: httpx.Clie
                             LOG.warning("toir_expired_deliveries count=%d", count)
                         next_review = monotonic() + 5
                     has_work = consume_one(db, channel, client, settings.toir_url)
+                    if consume_dead_one(db, channel):
+                        has_work = True
             if not has_work:
                 broker.sleep(0.25)
 
