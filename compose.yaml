@@ -7,7 +7,65 @@ x-mock: &mock
     timeout: 2s
     retries: 15
 
+x-app: &app
+  image: digital-mechanic-app
+  build: .
+  environment:
+    DATABASE_URL: postgresql://mechanic:mechanic@postgres:5432/mechanic
+    RABBITMQ_URL: amqp://mechanic:mechanic@rabbitmq:5672/
+    QDRANT_URL: http://qdrant:6333
+    REDIS_URL: redis://redis:6379/0
+    MOCK_ML_URL: ${MOCK_ML_URL:-http://mock-ml:8000}
+    MOCK_TOIR_URL: ${MOCK_TOIR_URL:-http://mock-toir:8000}
+    LLM_MODEL: ${LLM_MODEL:-}
+    LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    MANUALS_PATH: /materials
+    PREPARED_PATH: /prepared
+    EMBEDDING_MODEL_PATH: /prepared/e5-small
+  volumes:
+    - ${MATERIALS_DIR:-./materials}:/materials:ro
+    - ${PREPARED_DIR:-./prepared}:/prepared
+
 services:
+  api:
+    <<: *app
+    depends_on:
+      postgres: {condition: service_healthy}
+      mock-ml: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+  web:
+    build: web
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      api: {condition: service_healthy}
+  relay:
+    <<: *app
+    command: ["python", "-m", "app.workers.outbox", "relay"]
+    restart: on-failure
+    depends_on:
+      api: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+  deliver:
+    <<: *app
+    command: ["python", "-m", "app.workers.outbox", "deliver"]
+    restart: on-failure
+    depends_on:
+      api: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      mock-toir: {condition: service_healthy}
+  index:
+    <<: *app
+    command: ["python", "-m", "app.workers.index"]
+    restart: on-failure
+    depends_on:
+      api: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      qdrant: {condition: service_healthy}
   mock-ml:
     <<: *mock
     command: ["uvicorn", "mock_ml.app:app", "--host", "0.0.0.0", "--port", "8000"]

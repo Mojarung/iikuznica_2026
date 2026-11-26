@@ -1,0 +1,12 @@
+.git
+.venv
+.codegraph
+.pytest_cache
+**/__pycache__
+materials
+prepared
+demo
+web
+bench
+tests
+.env
