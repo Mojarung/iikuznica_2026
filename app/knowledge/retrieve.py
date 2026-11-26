@@ -19,7 +19,7 @@ from redis import Redis
 from redis.exceptions import RedisError
 from snowballstemmer import stemmer
 
-from app.knowledge.catalog import MANUALS, matches_reviewed_topic
+from app.knowledge.catalog import MANUALS, ROTATION_AMOUNT, catalogue_scope_question, matches_reviewed_topic
 from app.knowledge.embeddings import MODEL_REVISION, vectors
 from app.knowledge.ingest import PdfDocument, archived_path, read_rows, sha256_file
 
@@ -40,6 +40,8 @@ MANUAL_REQUEST = re.compile(
     r"(?:\s+и\s+(?:ремонту|эксплуатации))?\b|\bремонтн[а-яё]*\s+руководств[а-яё]*\b|\b(?:РК|РЭ)\b", re.I,
 )
 CHARACTERISTIC = re.compile(r"\b(?:(?:основн|техническ)[а-яё]*\s+){1,2}характеристик[а-яё]*\b", re.I)
+PART_IDENTIFIER = re.compile(r"(?<![\w.])\d{3,7}\.\d{5,8}(?:-\d{1,3})?(?![\w-]|\.\d)")
+IDENTIFIER_DASHES = str.maketrans("–—‑", "---")
 
 
 def requested_manuals(question):
@@ -53,6 +55,8 @@ def requested_manuals(question):
 
 def topical_question(question):
     topic = CHARACTERISTIC.sub(" ", MANUAL_REQUEST.sub(" ", question)).strip()
+    if re.search(ROTATION_AMOUNT, question, re.I):
+        topic = re.sub(r"\bдоверну\w*\b", "провернуть", topic, flags=re.I)
     return topic if lexical_terms(topic) else question
 
 
@@ -119,6 +123,18 @@ def sparse(text, *, query=False):
     return models.SparseVector(indices=list(merged), values=list(merged.values()))
 
 
+def phrase_score(topic, text):
+    """An ordered part name distinguishes neighbouring procedures for similar components."""
+    query = lexical_terms(topic)
+    words = lexical_terms(text)
+    for size in (5, 4, 3):
+        phrases = {query[i:i + size] for i in range(len(query) - size + 1)
+                   if all(not term[0].isdigit() for term in query[i:i + size])}
+        if any(words[i:i + size] in phrases for i in range(len(words) - size + 1)):
+            return size
+    return 0
+
+
 def evidence_text(hit):
     return f"{hit['section']}\n{hit['text']}"
 
@@ -142,6 +158,8 @@ def overlap(query_terms, hit):
 
 
 def eligible_passage(hit, question):
+    if hit.get("conditional_engine_scope"):
+        return catalogue_scope_question(question)
     return not hit.get("verified") or hit.get("fault_code") == "F01" or matches_reviewed_topic(hit, question)
 
 
@@ -191,7 +209,8 @@ def reader_neighbors(anchor, by_page):
 
 def rank(hits, engine, question, limit=5):
     """Lexical baseline for a portable prepared corpus."""
-    terms = set(lexical_terms(topical_question(question)))
+    topic = topical_question(question)
+    terms = set(lexical_terms(topic))
     manuals = requested_manuals(question)
     candidates = [(hit, Counter(lexical_terms(evidence_text(hit))))
                   for hit in hits if engine in hit["engine_scope"] and eligible_passage(hit, question)
@@ -206,8 +225,35 @@ def rank(hits, engine, question, limit=5):
         score = sum(idf[term] * (1 + math.log(tokens[term])) for term in found)
         ranked.append((score, hit))
     ranked.sort(key=lambda item: (-item[0], item[1]["manual_id"], item[1]["pdf_page"], item[1]["source_id"]))
-    return unique_pages(sorted((hit for _, hit in ranked), key=lambda hit: (
-        not characteristic_row(question, hit), not matches_reviewed_topic(hit, question))), limit)
+    return prioritize_pages((hit for _, hit in ranked), question, topic, limit)
+
+
+def prioritize_pages(hits, question, topic, limit):
+    identifiers = set(PART_IDENTIFIER.findall(question.translate(IDENTIFIER_DASHES)))
+
+    def exact_ids(hit):
+        if not identifiers:
+            return 0
+        found = PART_IDENTIFIER.findall(hit["text"].translate(IDENTIFIER_DASHES))
+        return len(identifiers.intersection(found))
+
+    def priority(hit):
+        return (-exact_ids(hit), not characteristic_row(question, hit), not matches_reviewed_topic(hit, question))
+
+    base = sorted(hits, key=priority)
+    selected = unique_pages(base, limit)
+    scores = {(hit["manual_id"], hit["pdf_page"]): (0, 0) for hit in selected}
+    for hit in base:
+        key = hit["manual_id"], hit["pdf_page"]
+        if key in scores:
+            scores[key] = max(scores[key], (exact_ids(hit), phrase_score(topic, evidence_text(hit))))
+    # A word sequence can prioritize a known component without evicting a
+    # strong semantic hit for a paraphrased or numerically qualified question.
+    def page_priority(hit):
+        exact, phrase = scores[hit["manual_id"], hit["pdf_page"]]
+        return (-exact, not characteristic_row(question, hit), not matches_reviewed_topic(hit, question), -phrase)
+
+    return sorted(selected, key=page_priority)
 
 
 @lru_cache(maxsize=16)
@@ -269,7 +315,7 @@ class Knowledge:
         version = self._version(fleet_id, engine)
         if version is None:
             return []
-        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-3-requested-manual",
+        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-6-identifiers",
                        mode, limit, " ".join(question.casefold().split()))
         key = "manual-search:" + hashlib.sha256(json.dumps(key_context, ensure_ascii=False).encode()).hexdigest()
         try:
@@ -313,8 +359,7 @@ class Knowledge:
         ]
         candidates.extend(hit for hit in self._reviewed(version, engine) if matches_reviewed_topic(hit, question)
                           and (manuals is None or hit["manual_id"] in manuals))
-        hits = unique_pages(sorted(candidates, key=lambda hit: (
-            not characteristic_row(question, hit), not matches_reviewed_topic(hit, question))), limit)
+        hits = prioritize_pages(candidates, question, topic, limit)
         try:
             self.cache.setex(key, 180 + int(key[-2:], 16) % 60, json.dumps(hits, ensure_ascii=False))
         except RedisError:

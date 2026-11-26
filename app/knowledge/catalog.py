@@ -479,6 +479,9 @@ def reviewed_passages(manual_id):
 
 
 # The topic may appear in the fault history even though the mechanic asks about another property.
+ROTATION_AMOUNT = r"\b(?:на\s+какую\s+долю\s+оборот\w*|на\s+сколько\s+(?:градус\w*|оборот\w*)|угол\s+(?:по)?ворот\w*)\b"
+ROTATION_PROOF = r"\b(?:\d+\s*/\s*\d+|\d+(?:[.,]\d+)?)\s*(?:°|градус\w*|оборот\w*)"
+NEXT_CYLINDER = r"\bследующ\w*\s+цилиндр\w*\b"
 REQUESTED_PROPERTIES = (
     (r"зам[её]рз|замерза|замерз|кристаллизац", r"зам[её]рз|замерза|кристаллизац"),
     (r"кипени|закип", r"кипени|закип"),
@@ -486,7 +489,17 @@ REQUESTED_PROPERTIES = (
     (r"из какой стали|из какого материала", r"сталь|стали|материал|сплав"),
     (r"момент\w*\s+(?:\S+\s+){0,2}затяж", r"момент|Н\s*[·⋅*]?\s*м\b"),
     (r"сопротивлен", r"сопротивлен|Ом\b"),
+    (ROTATION_AMOUNT, ROTATION_PROOF),
 )
+
+
+def catalogue_scope_question(question):
+    return bool(re.search(r"\b(?:согласно\s+(?:описани\w*|руководств\w*|документаци\w*)|"
+                          r"(?:по|в)\s+(?:описани\w*|руководств\w*|каталог\w*)|что\s+указано)\b", question, re.I)
+                and re.search(r"\b(?:на\s+каки\w*\s+двигател\w*|на\s+все|"
+                              r"для\s+каки\w*\s+модификаци\w*|применени\w*|применимост\w*)\b", question, re.I)
+                and not re.search(r"\b(?:мо[её]й|мо[её]м|этой|этом)\s+(?:машин\w*|автомобил\w*|экземпляр\w*)\b",
+                                  question, re.I))
 
 
 def supports_requested_property(hit, question):
@@ -502,6 +515,11 @@ def supports_requested_property(hit, question):
     answer = " ".join(str(value or "") for value in (
         hit.get("section"), hit.get("answer_text"), norm.get("parameter"), norm.get("unit"), norm.get("condition"),
     ))
+    if (re.search(ROTATION_AMOUNT, request, re.I)
+            and (re.search(NEXT_CYLINDER, question, re.I)
+                 or re.search(r"\bцилиндр\w*[^.!?]{0,60}\bследующ\w*(?=[.!?,]|\s|$)", question, re.I))
+            and not re.search(NEXT_CYLINDER, answer, re.I)):
+        return False
     return all(not re.search(asked, request, re.I) or re.search(supported, answer, re.I)
                for asked, supported in REQUESTED_PROPERTIES)
 
