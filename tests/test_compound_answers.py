@@ -1,5 +1,22 @@
 import httpx
 
+
+def test_camshaft_citations_keep_the_shaft_and_fastener_from_the_question():
+    from dataclasses import asdict
+    from app.agent.evidence import question_parts
+    from app.knowledge.catalog import VISUALLY_VERIFIED, matches_reviewed_topic
+
+    def source(page):
+        passage = VISUALLY_VERIFIED["yamz-536-rk", page]
+        return asdict(passage) | {"verified": True, "answer_text": passage.answer}
+
+    question = "Каким моментом затянуть болты М10 распределительного вала и как вал должен вращаться после установки?"
+    torque, rotation = question_parts(question)
+    assert matches_reviewed_topic(source(336), torque)
+    assert matches_reviewed_topic(source(337), rotation)
+    assert not matches_reviewed_topic(source(336), torque.replace("М10", "М8"))
+    assert not matches_reviewed_topic(source(337), "Как должен вращаться коленчатый вал после установки?")
+
 from app.agent.graph import Agent
 from app.config import Settings
 
