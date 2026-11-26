@@ -1,9 +1,30 @@
+import json
+
+import httpx
 import pytest
 
 from app.agent.evidence import NO_EVIDENCE
 from app.agent.graph import Agent
-from app.agent.refusal_reason import refusal_reason
+from app.agent.refusal_reason import explain_external_fact, refusal_reason
 from app.config import Settings
+
+
+@pytest.mark.parametrize(("kind", "signal", "source", "accepted"), [
+    ("case_record", "последняя партия", "накладная на последнюю партию", True),
+    ("manual", "последняя партия", "накладная на последнюю партию", False),
+    ("case_record", "первая партия", "накладная на первую партию", False),
+    ("case_record", "последняя партия", "дата получения — 25 ноября", False),
+])
+def test_external_fact_explains_a_record_without_inventing_a_value(kind, signal, source, accepted):
+    question = "Когда поступила последняя партия?"
+    def respond(request):
+        body = {"kind": kind, "case_signal": signal, "source": source}
+        return httpx.Response(200, json={"message": {"content": json.dumps(body)}})
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        reason = explain_external_fact(client, "http://local", "reader", question, 1)
+    assert bool(reason) == accepted
+    if accepted:
+        assert source in reason
 
 
 @pytest.mark.parametrize(("question", "expected"), [

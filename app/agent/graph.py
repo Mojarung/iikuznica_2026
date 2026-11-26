@@ -16,7 +16,7 @@ from app.agent.evidence import (
 )
 from app.agent.limitations import limitation_for
 from app.agent.quote_reader import read_quotes, reader_fragments
-from app.agent.refusal_reason import refusal_reason
+from app.agent.refusal_reason import explain_external_fact, refusal_reason
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
 from app.knowledge.norms import TechnicalNorm
@@ -219,6 +219,17 @@ class Agent:
         if not automatic and reply["text"].startswith(NO_EVIDENCE):
             # A related manual page cannot establish an instance-specific fact.
             reason = refusal_reason(state["question"])
+            remaining = min(4.0, 24.0 - (perf_counter() - start))
+            if not reason and remaining >= 1 and self.settings.reader_model and self.model_slots.acquire(blocking=False):
+                try:
+                    reason = explain_external_fact(
+                        self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
+                        self.settings.reader_model, state["question"], remaining,
+                    )
+                except (ValueError, KeyError, httpx.HTTPError) as exc:
+                    log.info("missing_record_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
+                finally:
+                    self.model_slots.release()
             return {"reply": {"kind": "evidence", "text": reason or NO_EVIDENCE, "evidence": []}}
         if not automatic and diagnosis.get("status") in {"normal", "check_failed"}:
             reply["text"] = "Справка по руководству. " + reply["text"]
