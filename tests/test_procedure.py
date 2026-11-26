@@ -77,6 +77,24 @@ def test_combined_installation_uses_the_material_for_the_requested_surface_only(
     assert procedure_reply(ENGINE, question.replace("резьбу", "фланец"), [hit(text)]) is None
 
 
+def test_direct_material_instruction_requires_joint_surfaces_and_a_unique_product():
+    step = "Смазать резьбу и торцы шпилек крышки редуктора\nконсистентной смазкой!"
+    text = ("ПРЕДУПРЕЖДЕНИЕ\n" + step
+            + "\nДействительно: Все 536-20-050020-050\nСтраница 3\nРуководство по ремонту\nдвигателей ЯМЗ-5361.")
+    other_joint = hit(step.replace("редуктора", "насоса"), source_id="other")
+    partial = hit("Смазать резьбу шпилек крышки редуктора моторным маслом М10Г2к.", source_id="partial")
+    question = "При сборке чем смазывают крепёж крышки редуктора и какие поверхности шпилек нужно смазать?"
+    reply = procedure_reply(ENGINE, question, [partial, other_joint, hit(text)])
+    assert reply["evidence"][0]["quote"] == step and reply["evidence"][0]["quoted_lines"] == [2, 3]
+    assert "М10Г2к" not in reply["text"]
+    conflict = hit(step.replace("консистентной смазкой", "трансмиссионным маслом"), source_id="conflict")
+    mixed = hit("Смазать торцы шпилек корпуса насоса и резьбу шпилек крышки редуктора консистентной смазкой!")
+    assert procedure_reply(ENGINE, question, [partial, other_joint]) is None
+    assert procedure_reply(ENGINE, question, [mixed]) is None
+    assert procedure_reply(ENGINE, question.replace("шпилек", "винтов"), [hit(text)]) is None
+    assert procedure_reply(ENGINE, question, [hit(text), conflict]) is None
+
+
 def test_retry_procedure_preserves_the_wait_attempts_and_equipment_mode():
     general = ("Если поток не восстановился, повторную продувку можно выполнить спустя 4–5 минут. "
                "Если после двух попыток поток не восстановился, следует проверить сетку.")
@@ -103,6 +121,8 @@ def test_staged_tightening_requires_both_torque_values_and_the_named_joint():
     ("yamz-536-re", 161, Q, "по амперметру"),
     ("zmz-5234-rk", 21, "Чем проверить зазор между коромыслом и стержнем клапана?", "с помощью щупа"),
     ("yamz-536-re", 99, "Каков порядок затяжки шатунных болтов?", "• 3 прием – довернуть болты"),
+    ("yamz-536-rk", 319, "Чем смазывают крепёж крышек коренных подшипников и какие поверхности болтов смазывают?",
+     "подшипников моторным маслом!"),
     ("zmz-5234-rk", 28, "Каков порядок проверки уровня масла?", "до упора;"),
 ])
 def test_live_pdf_steps(manual_id, page, question, phrase):

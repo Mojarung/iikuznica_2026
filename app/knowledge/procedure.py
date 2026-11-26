@@ -57,8 +57,15 @@ ORIENTATION_GROUP = re.compile(
     r"сторон[уы])", re.I,
 )
 MATERIAL_REQUEST = re.compile(r"\bчем\s+(?:обрабатыва|обработ|смазыва|смаза|покры|промаз)\w*\b", re.I)
+SURFACES_REQUEST = re.compile(r"\bкакие\s+(?:поверхност|участк)\w*\b", re.I)
 SURFACE = re.compile(r"\b(?:резьб|поверхност|тор[це]|плоскост|фланц|кольц)\w*\b", re.I)
 SURFACE_PART = re.compile(r"\b(?:болт|винт|гайк|шпиль|корпус|уплотн|крышк|пробк)\w*\b", re.I)
+MATERIAL_STEP = re.compile(
+    r"(?im)^(?:[-–•][ \t]+)?(?P<quote>(?:смазать|обработать|покрыть)\s+(?P<target>[^.!?:;]{12,250}?)\s+"
+    r"(?:маслом|смазкой|герметиком|пастой|составом)(?:\s+[A-ZА-ЯЁ0-9]*\d[A-ZА-ЯЁ0-9-]*"
+    r"(?:\s+по\s+ГОСТ\s+[\d-]+)?)?[.!](?=\s|$))",
+)
+MANUAL_FOOTER = re.compile(r"(?m)^Действительно:[ \t]+Все[ \t]+[\d-]+\nСтраница[ \t]+\d+\nРуководство по ремонту\b")
 APPLICATION = re.compile(r"\b(?:нан(?:ося|еся|ести)|смазав|смазать|обработав|обработать|покрыв|покрыть)\b", re.I)
 INSTALLATION = re.compile(r"(?m)^\d{1,2}[.)]\s+(?P<header>[А-ЯЁ][^\n:]{8,180}):\s*\n"
                           r"(?P<steps>(?:[-–•][ \t]+[^;.!?]{10,450}[;.]\s*(?:\n|$)){1,7})")
@@ -200,6 +207,48 @@ def _installation_source(engine, question, hits):
     return next(iter(choices.values())) if len(choices) == 1 else None
 
 
+def _material_surfaces_source(engine, question, candidates):
+    material = MATERIAL_REQUEST.search(question)
+    surfaces = SURFACES_REQUEST.search(question)
+    if not material or not surfaces or material.end() >= surfaces.start():
+        return None
+    generic = _terms("крепёж крепление болты винты гайки шпильки")
+    component = _terms(question[material.end():surfaces.start()]) - generic
+    if len(component) < 2:
+        return None
+    fastener = _terms(" ".join(SURFACE_PART.findall(question[surfaces.end():])))
+    context = _terms(" ".join(CONTEXT.findall(question)))
+    choices = {}
+    for hit in candidates:
+        # The manual's recurring footer lists editions and variants outside the instruction body.
+        body = hit.get("text")
+        if not isinstance(body, str):
+            continue
+        text = MANUAL_FOOTER.split(body, maxsplit=1)[0]
+        if not _applicable(hit | {"text": text}, engine):
+            continue
+        for match in MATERIAL_STEP.finditer(text):
+            target = match["target"]
+            named = list(SURFACE.finditer(target))
+            if not (component | fastener) <= _terms(target) or not any(
+                _terms(left[0]) != _terms(right[0]) and re.fullmatch(
+                    r"\s*(?:,|и)\s*(?:опорн\w*|рабоч\w*)?\s*", target[left.end():right.start()], re.I,
+                )
+                for left, right in zip(named, named[1:])
+            ):
+                continue
+            context_text = f"{hit.get('section', '')}\n{match['quote']}"
+            if (context != _terms(" ".join(CONTEXT.findall(context_text)))
+                    or CONDITIONAL_PREFIX.search(text[:match.start()]) or EXCEPTION.match(text[match.end():])):
+                continue
+            quote = match["quote"]
+            first = text.count("\n", 0, match.start("quote")) + 1
+            choices.setdefault(" ".join(quote.split()), hit | {
+                "quote": quote, "quoted_lines": [first, first + quote.count("\n")],
+            })
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
 def _count(text):
     match = ATTEMPT_COUNT.search(text)
     if not match:
@@ -293,6 +342,8 @@ def procedure_reply(engine, question, candidates):
             or mentioned_engines(question) - {engine}):
         return None
     question = ENGINE.sub(" ", SHORT_ENGINE.sub(" ", question))
+    if lubrication := _material_surfaces_source(engine, question, candidates):
+        return _procedure(lubrication, rendered_quote=" ".join(lubrication["quote"].split()))
     hits = [hit for hit in candidates if _applicable(hit, engine)]
     if orientation := _orientation_source(engine, question, hits):
         return _procedure(orientation, rendered_quote=" ".join(orientation["quote"].split()))
