@@ -1,0 +1,140 @@
+import json
+
+import httpx
+import pytest
+
+from app.agent.dialog_context import literals, topics_from_history
+from app.agent.evidence import VALVE_CLEARANCE
+from app.agent import graph as agent_graph
+from app.agent.graph import Agent
+from app.config import Settings
+
+
+SOURCE = {
+    "source_id": "page-173", "manual_id": "yamz-536-re", "pdf_page": 173,
+    "engine_scope": ["ЯМЗ-536"], "section": "Регулировка тепловых зазоров клапанов",
+}
+HISTORY = [
+    {"role": "user", "text": "Как регулируют зазоры клапанов?"},
+    {"role": "assistant", "kind": "evidence", "evidence": [SOURCE]},
+    {"role": "user", "text": "Спасибо."},
+    {"role": "assistant", "text": "Обращайтесь."},
+    {"role": "user", "kind": "photo", "text": "Снимок"},
+]
+
+
+def context_agent(decision):
+    def complete(request):
+        assert request.url.path == "/api/chat"
+        data = json.loads(request.content)
+        assert data["options"]["num_ctx"] == 8192
+        payload = json.loads(data["messages"][1]["content"])
+        assert payload["previous_topics_newest_first"][0]["question"] == HISTORY[0]["text"]
+        return httpx.Response(200, json={"message": {"content": json.dumps(decision)}})
+
+    return Agent(Settings(dialog_context_model="fixture"), httpx.Client(transport=httpx.MockTransport(complete)), None)
+
+
+def test_context_source_uses_scoped_history_across_chat_and_photo():
+    agent = context_agent({"mode": "source", "anchor": 1})
+    result = agent.turn("question", engine="ЯМЗ-536", question="Где это указано?", dialog_messages=HISTORY)
+    assert result["reply"]["evidence"] == [SOURCE]
+    assert result["reply"]["context_question"] == HISTORY[0]["text"]
+    assert topics_from_history(HISTORY, "ЯМЗ-236М2") == []
+
+
+def test_known_valve_temperature_follow_up_does_not_need_model_rewrite(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("A known subject can use its existing lookup")
+
+    monkeypatch.setattr(agent_graph, "decide", unexpected)
+    agent = Agent(Settings(dialog_context_model="fixture"), None, None)
+    result = agent.choose({
+        "intent": "question", "engine": "ЯМЗ-536", "question": "А на прогретом?",
+        "previous_subject": VALVE_CLEARANCE, "dialog_messages": HISTORY,
+    })
+    assert result["tool"] == "search_manuals"
+    assert result["search_question"].startswith("Проверка и регулировка теплового зазора клапанов")
+
+
+@pytest.mark.parametrize(
+    ("query", "accepted"),
+    [
+        ("Допускается ли при 0,34 мм оставить тепловой зазор клапанов?", True),
+        ("Допускается ли при 0,35 мм оставить тепловой зазор клапанов?", False),
+        ("Допускается ли при 0,34 мм оставить тепловой зазор клапанов ЯМЗ-236М2?", False),
+    ],
+)
+def test_follow_up_keeps_user_numeric_values_and_engine(query, accepted):
+    agent = context_agent({"mode": "follow_up", "anchor": 1, "query": query})
+    question = "А 0,34 мм допускается?"
+    result = agent.route_with_context({
+        "engine": "ЯМЗ-536", "question": question, "dialog_messages": HISTORY,
+    })
+    if accepted:
+        assert result["search_question"] == query
+        assert result["context_evidence"] == []
+    else:
+        assert result["search_question"] == question
+        assert result["context_evidence"] == [SOURCE]
+
+
+def test_prior_page_compensates_for_a_follow_up_without_new_search_terms():
+    question = "А после остановки когда можно регулировать?"
+    agent = context_agent({"mode": "follow_up", "anchor": 1, "query": question})
+    result = agent.route_with_context({
+        "engine": "ЯМЗ-536", "question": question, "dialog_messages": HISTORY,
+    })
+    assert result["context_evidence"] == [SOURCE]
+
+
+def test_unknown_anchor_cannot_reuse_a_source():
+    agent = context_agent({"mode": "source", "anchor": 2})
+    assert agent.route_with_context({
+        "engine": "ЯМЗ-536", "question": "Открой страницу", "dialog_messages": HISTORY,
+    }) is None
+
+
+def test_rewrite_cannot_drop_spelled_quantity_or_swap_unit():
+    assert literals("А пятидесяти часов хватит?") == literals(
+        "Хватит ли пятидесяти часов для обкатки двигателя?"
+    )
+    assert literals("А пятидесяти часов хватит?") != literals("Сколько часов длится обкатка?")
+    assert literals("Норма 0,34 мм?") != literals("Норма 0,34 см?")
+
+
+def test_follow_up_reader_sees_prior_page_first_but_rechecks_the_question(monkeypatch):
+    prior = SOURCE | {"source_sha256": "revision"}
+    hits = [{"source_id": f"candidate-{i}"} for i in range(5)]
+    question = "Когда после остановки можно регулировать клапанные зазоры?"
+    seen = {}
+
+    class Knowledge:
+        def reader_passages(self, fleet_id, engine, candidates, query, *, limit):
+            seen.update(engine=engine, candidates=candidates, query=query, limit=limit)
+            return candidates
+
+    def read_quotes(http, base_url, model, engine, query, passages, **kwargs):
+        assert query == question
+        assert kwargs["verify"] is True
+        return None, {"elapsed_ms": 1}
+
+    monkeypatch.setattr(agent_graph, "reader_fragments", lambda engine, candidates: candidates)
+    monkeypatch.setattr(agent_graph, "read_quotes", read_quotes)
+    agent = Agent(Settings(reader_model="fixture"), None, Knowledge())
+    state = {"engine": "ЯМЗ-536", "fleet_id": "training", "context_evidence": [prior]}
+    assert agent.pick_excerpt(state, question, hits) is None
+    assert seen == {"engine": "ЯМЗ-536", "candidates": [prior, *hits[:3]], "query": question, "limit": 7}
+
+
+def test_reader_timeout_gives_a_retryable_error(monkeypatch):
+    def timeout(*args, **kwargs):
+        raise httpx.ReadTimeout("test")
+
+    monkeypatch.setattr(agent_graph, "reader_fragments", lambda engine, candidates: candidates)
+    monkeypatch.setattr(agent_graph, "read_quotes", timeout)
+    agent = Agent(Settings(reader_model="fixture"), None, object())
+    result = agent.pick_excerpt({"engine": "ЯМЗ-536"}, "Что указано в таблице?", [SOURCE])
+    assert result["kind"] == "error"
+    assert "Повторите вопрос" in result["text"]
+    assert result["evidence"] == []

@@ -21,3 +21,4 @@ class Settings:
     llm_model: str | None = field(default_factory=lambda: os.getenv("LLM_MODEL") or None)
     reader_model: str | None = field(default_factory=lambda: os.getenv("READER_MODEL") or None)
     reader_base_url: str | None = field(default_factory=lambda: os.getenv("READER_BASE_URL") or None)
+    dialog_context_model: str | None = field(default_factory=lambda: os.getenv("DIALOG_CONTEXT_MODEL") or None)

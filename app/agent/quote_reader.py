@@ -247,7 +247,7 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
         nonlocal prompt_tokens
         remaining = timeout - (perf_counter() - start)
         if remaining <= 0:
-            raise ValueError("reader time budget exhausted")
+            raise httpx.ReadTimeout("reader time budget exhausted")
         response = http.post(f"{base_url.rstrip('/')}/api/chat", timeout=remaining, json={
             "model": model, "stream": False, "think": False, "format": schema.model_json_schema(),
             "options": {"temperature": 0, "num_ctx": 8192, "num_predict": tokens},

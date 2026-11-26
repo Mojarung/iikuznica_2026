@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agent.dialog_context import decide, literals, topics_from_history
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
     VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
@@ -21,6 +22,7 @@ from app.agent.quote_reader import read_quotes, reader_fragments
 from app.agent.refusal_reason import explain_missing_evidence, hot_adjustment_refusal, missing_manual_requirement, refusal_reason
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
+from app.integrations.observation import UNKNOWN_DESCRIPTION, public_observation
 from app.knowledge.catalog import MANUALS, catalogue_scope_question
 from app.knowledge.norms import TechnicalNorm
 from app.knowledge.extract_norm import (
@@ -28,7 +30,7 @@ from app.knowledge.extract_norm import (
     extract_spring_dimensions_reply, extract_starter_specs_reply, positioned_parts_request,
 )
 from app.knowledge.procedure import procedure_reply
-from app.knowledge.retrieve import descriptive_table_answer
+from app.knowledge.retrieve import descriptive_table_answer, lexical_terms
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
 TICKET_REQUEST = re.compile(
@@ -54,12 +56,15 @@ class Turn(TypedDict, total=False):
     fuel: str
     question: str
     previous_subject: str | None
+    dialog_messages: list[dict]
     diagnosis: dict | None
     tool: str
     search_question: str
     reply: dict
     trace_id: str
     model_status: str
+    context_question: str
+    context_evidence: list[dict]
 
 
 class Agent:
@@ -89,13 +94,18 @@ class Agent:
 
     def turn(self, intent, *, thread_id=None, **context):
         state = {"intent": intent, **context}
+        if state.get("diagnosis"):
+            state["diagnosis"] = public_observation(state["diagnosis"])
         if intent == "diagnose":
             # The explicit button has one read-only action. The API persists its result in the dialog.
             return state | {"tool": "diagnose"} | self.diagnose(state)
-        return self.graph.invoke(
+        result = self.graph.invoke(
             state,
             {"configurable": {"thread_id": thread_id or uuid4().hex}, "recursion_limit": 8},
         )
+        if result.get("context_question") and result["reply"].get("evidence"):
+            result["reply"]["context_question"] = result["context_question"]
+        return result
 
     def choose(self, state: Turn) -> dict:
         fixed = {"automatic": "search_manuals", "ticket": "prepare_ticket"}
@@ -118,6 +128,9 @@ class Agent:
         if TEMPERATURE_FOLLOW_UP.fullmatch(question):
             if state.get("previous_subject") == VALVE_CLEARANCE:
                 return {"tool": "search_manuals", "search_question": f"{VALVE_QUERY}. {question}"}
+            route = self.route_with_context(state)
+            if route:
+                return route
             return {"tool": "refuse", "reply": {
                 "kind": "evidence", "evidence": [],
                 "text": "Уточните, для какого узла и какой проверки нужна температура.",
@@ -127,10 +140,53 @@ class Agent:
             requested = "prepare_ticket"
         elif DIAGNOSIS_REQUEST.search(question):
             requested = "diagnose"
+        if requested == "search_manuals":
+            route = self.route_with_context(state)
+            if route:
+                return route
         selection = self.choose_with_model(state, requested) if self.selector else {"model_status": "disabled"}
         if "tool" in selection:
             return selection
         return {**selection, "tool": requested, "search_question": question}
+
+    def route_with_context(self, state: Turn) -> dict | None:
+        model = self.settings.dialog_context_model
+        if not model:
+            return None
+        topics = topics_from_history(state.get("dialog_messages", []), state["engine"])
+        if not topics or not self.model_slots.acquire(blocking=False):
+            return None
+        base = self.settings.reader_base_url or self.settings.llm_base_url or "http://127.0.0.1:11434"
+        question = state["question"]
+        try:
+            decision = decide(self.http, base, model, question, topics)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.info("dialog_context_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
+            return None
+        finally:
+            self.model_slots.release()
+        log.info("dialog_context trace_id=%s mode=%s", state.get("trace_id"), decision.mode)
+        if decision.mode == "clarify" and len(topics) >= 2:
+            return {"tool": "refuse", "reply": {
+                "kind": "evidence", "evidence": [],
+                "text": f"Уточните, к какой теме относится вопрос: «{topics[0].question}» или «{topics[1].question}»?",
+            }}
+        if decision.mode not in {"follow_up", "source"} or not 1 <= (decision.anchor or 0) <= len(topics):
+            return None
+        topic = topics[decision.anchor - 1]
+        if decision.mode == "source":
+            return {"tool": "refuse", "context_question": topic.question, "reply": {
+                "kind": "evidence", "evidence": topic.evidence,
+                "text": "В предыдущем ответе по этой теме были эти страницы.",
+                "subject": topic.subject,
+            }}
+        query = (decision.query or "").strip()
+        if not query or literals(query) != literals(question) or mentioned_engines(query) - {state["engine"]}:
+            log.info("dialog_context_rewrite_rejected trace_id=%s", state.get("trace_id"))
+            query = question
+        added_terms = set(lexical_terms(query)) - set(lexical_terms(question))
+        return {"tool": "search_manuals", "search_question": query, "context_question": query,
+                "context_evidence": [] if added_terms else topic.evidence}
 
     def choose_with_model(self, state: Turn, requested: str) -> dict:
         if not self.model_slots.acquire(blocking=False):
@@ -182,7 +238,7 @@ class Agent:
     def diagnose(self, state: Turn) -> dict:
         log.info("tool=diagnose trace_id=%s", state.get("trace_id"))
         result = diagnose(self.http, self.settings.ml_url, state["vehicle_id"], state["session_id"])
-        snapshot = result.model_dump(mode="json")
+        snapshot = public_observation(result.model_dump(mode="json"))
         return {"diagnosis": snapshot,
                 "reply": make_verdict(snapshot, state["engine"], state.get("fuel", ""))}
 
@@ -195,7 +251,10 @@ class Agent:
         if automatic and diagnosis.get("anomaly_type") == "F01":
             question = VALVE_QUERY
         elif automatic:
-            question = " ".join(filter(None, (diagnosis.get("anomaly_title"), diagnosis.get("description"))))
+            description = diagnosis.get("description")
+            question = " ".join(filter(None, (
+                diagnosis.get("anomaly_title"), description if description != UNKNOWN_DESCRIPTION else None,
+            )))
         else:
             question = state.get("search_question") or state["question"]
         start = perf_counter()
@@ -239,6 +298,8 @@ class Agent:
                        or extract_norm_reply(state["engine"], question, candidates)
                        or procedure_reply(state["engine"], question, candidates)
                        or self.pick_excerpt(state, question, candidates))
+            if excerpt and excerpt.get("kind") == "error" and (compound or reply.get("evidence")):
+                excerpt = None
             reply = excerpt or compound or reply
         if not automatic and reply["text"].startswith(NO_EVIDENCE):
             # A related manual page cannot establish an instance-specific fact.
@@ -247,7 +308,7 @@ class Agent:
             if not reason and remaining >= 1:
                 reason = self.explain_missing_evidence(state["question"], remaining, state.get("trace_id"))
             return {"reply": {"kind": "evidence", "text": reason or NO_EVIDENCE, "evidence": []}}
-        if not automatic and diagnosis.get("status") in {"normal", "check_failed"}:
+        if not automatic and reply.get("evidence") and diagnosis.get("status") in {"normal", "check_failed"}:
             reply["text"] = "Справка по руководству. " + reply["text"]
         return {"reply": reply}
 
@@ -322,7 +383,15 @@ class Agent:
                 return None
             try:
                 if hasattr(self.knowledge, "reader_passages"):
-                    candidates = self.knowledge.reader_passages(state["fleet_id"], state["engine"], candidates[:5], question)
+                    anchors = [item for item in state.get("context_evidence", []) if item.get("source_sha256")]
+                    if anchors:
+                        candidates = self.knowledge.reader_passages(
+                            state["fleet_id"], state["engine"], [*anchors[:2], *candidates[:3]], question, limit=7,
+                        )
+                    else:
+                        candidates = self.knowledge.reader_passages(
+                            state["fleet_id"], state["engine"], candidates[:5], question,
+                        )
                 fragments = reader_fragments(state["engine"], candidates)
                 if not fragments:
                     return None
@@ -333,6 +402,10 @@ class Agent:
                 log.info("manual_reader trace_id=%s elapsed_ms=%s accepted=%s", state.get("trace_id"),
                          details["elapsed_ms"], bool(reply))
                 return reply
+            except httpx.TimeoutException:
+                log.warning("manual_reader_unavailable trace_id=%s error=Timeout", state.get("trace_id"))
+                return {"kind": "error", "evidence": [],
+                        "text": "Не удалось проверить фрагменты руководства вовремя. Повторите вопрос."}
             except (ValueError, KeyError, httpx.HTTPError) as exc:
                 log.warning("manual_reader_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
                 return None

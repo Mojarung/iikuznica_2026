@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from app.agent.evidence import mentioned_engines, unusable_diagnosis_reason
 from app.api.dependencies import Profile, database, profile
 from app.integrations.ml import DiagnosisError, diagnosis_conflict
+from app.integrations.observation import public_history, public_observation
 from app.knowledge.catalog import MANUALS
 from app.tickets import service
 
@@ -48,12 +49,13 @@ def get_dialog(conn, user: Profile, dialog_id: UUID, *, locked=False):
 
 def dialog_response(conn, row: dict):
     ticket = service.get(conn, row["fleet_id"], row["vehicle_id"], row["session_id"])
-    diagnosis = row["diagnosis"]
+    diagnosis = public_observation(row["diagnosis"])
     if diagnosis and (conflict := diagnosis_conflict(diagnosis, row["engine"], row["fuel"])):
         diagnosis = diagnosis | {"model_conflict": conflict}
     return {key: row[key] for key in (
-        "dialog_id", "version", "vehicle_id", "session_id", "messages", "pending",
-    )} | {"ticket": ticket, "diagnosis": diagnosis}
+        "dialog_id", "version", "vehicle_id", "session_id", "pending",
+    )} | {"ticket": ticket, "diagnosis": diagnosis,
+          "messages": public_history(row["messages"], row["diagnosis"])}
 
 
 @router.get("")
@@ -140,12 +142,14 @@ def release_turn(pool, row):
 def run_graph(app, row, intent, trace_id, **updates):
     from uuid import uuid4
 
+    agent = app.state.agent
     previous = row["messages"][-1] if row["messages"] else {}
-    return app.state.agent.turn(
+    return agent.turn(
         intent,
         thread_id=f"{row['dialog_id']}:{row['version']}:{uuid4().hex}",
         trace_id=trace_id,
         previous_subject=previous.get("subject") if previous.get("role") == "assistant" else None,
+        dialog_messages=row["messages"][-24:] if intent == "question" and agent.settings.dialog_context_model else [],
         **{key: row[key] for key in ("fleet_id", "owner", "vehicle_id", "session_id", "engine", "fuel", "diagnosis")
            if key not in updates},
         **updates,
@@ -176,7 +180,7 @@ def automatic_evidence(app, row, trace_id):
 
 
 def require_ticket_diagnosis(row):
-    diagnosis = row["diagnosis"] or {}
+    diagnosis = public_observation(row["diagnosis"]) or {}
     if reason := unusable_diagnosis_reason(diagnosis, row["engine"], row["fuel"]):
         raise HTTPException(422, reason)
     if diagnosis.get("status") != "anomaly":
