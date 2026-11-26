@@ -1,4 +1,4 @@
-from app.knowledge.retrieve import Knowledge
+from app.knowledge.retrieve import Knowledge, prioritize_pages
 
 
 def window(source, page, text, *, top=0.1, bottom=0.8, section="Контроль узла", **changes):
@@ -12,6 +12,13 @@ def local_search(rows):
     db.local = True
     db._local_corpus = lambda: rows
     return db
+
+
+def test_requested_full_part_number_outranks_similar_numbers():
+    different = window("different", 4, "Стартер 301.0112233-02. Номинальная мощность.")
+    match = window("match", 5, "Стартер 301.0112233–01. Номинальная мощность.")
+    question = "Какая номинальная мощность стартера 301.0112233-01?"
+    assert prioritize_pages([different, match], question, question, 1) == [match]
 
 
 def test_reader_recovers_both_sides_of_page_break_with_exact_source_ids():
@@ -125,5 +132,17 @@ def test_read_unique_textual_specification_without_guessing_adjacent_cells():
     other = hit | {"text": hit["text"].replace("Сухой, двухступенчатый", "Масляный")}
     assert descriptive_table_answer("двигатель", question, [hit, other]) is None
     assert descriptive_table_answer("двигатель", question.replace("Как устроен", "Какое давление даёт"), [hit]) is None
+
+
+def test_ordered_component_name_breaks_ties_between_similar_procedures():
+    from app.knowledge.retrieve import phrase_score, prioritize_pages
+
+    common = {"manual_id": "manual", "section": "", "source_id": "id", "engine_scope": ["ТЕСТ"]}
+    wrong = common | {"pdf_page": 1, "text": "Очистить крышку. Проверить обратный клапан напорной магистрали."}
+    right = common | {"pdf_page": 2, "text": "Обслуживание клапана перепускной магистрали."}
+    question = "Чем промыть клапан перепускной магистрали и куда поставить кольцо?"
+    assert phrase_score(question, right["text"]) == 3
+    assert prioritize_pages([wrong, right], question, question, 2) == [right, wrong]
+    assert prioritize_pages([wrong, right], question, question, 1) == [wrong]
 
 
