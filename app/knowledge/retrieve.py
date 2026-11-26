@@ -7,7 +7,7 @@ import os
 import re
 import threading
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
@@ -35,11 +35,44 @@ STOP = frozenset((
     "ли", "до", "от", "мм", "какова", "расскажи", "подскажи", "согласно",
 ))
 FAULT_CODES = re.compile(r"\bF(?:0[1-9]|1[0-4])\b", re.I)
+MANUAL_REQUEST = re.compile(
+    r"\bруководств[а-яё]*\s+по\s+(?:(?:капитальному\s+)?ремонту|эксплуатации)"
+    r"(?:\s+и\s+(?:ремонту|эксплуатации))?\b|\bремонтн[а-яё]*\s+руководств[а-яё]*\b|\b(?:РК|РЭ)\b", re.I,
+)
+CHARACTERISTIC = re.compile(r"\b(?:(?:основн|техническ)[а-яё]*\s+){1,2}характеристик[а-яё]*\b", re.I)
+
+
+def requested_manuals(question):
+    matches = list(MANUAL_REQUEST.finditer(question))
+    if not matches:
+        return None
+    mentions = " ".join(m[0].casefold() for m in matches)
+    types = [word for word, code in (("ремонт", "рк"), ("эксплуатаци", "рэ")) if word in mentions or code in mentions.split()]
+    return {manual.id for manual in MANUALS.values() if any(t in manual.title.casefold() for t in types)}
+
+
+def topical_question(question):
+    topic = CHARACTERISTIC.sub(" ", MANUAL_REQUEST.sub(" ", question)).strip()
+    return topic if lexical_terms(topic) else question
+
+
+def characteristic_row(question, hit):
+    """Prioritize a table containing the subject in a row label, not just its caption."""
+    if not CHARACTERISTIC.search(question):
+        return False
+    text = hit["text"]
+    if not (re.search(r"показател[ьи]|параметр[ыа]|наименование", text, re.I)
+            or CHARACTERISTIC.search(hit["section"])):
+        return False
+    terms = {term for term in lexical_terms(topical_question(question)) if len(term) > 2}
+    return any(len(terms.intersection(lexical_terms(" ".join(line.split()[:4])))) >= 2
+               for line in text.splitlines())
 
 
 @lru_cache(maxsize=8192)
 def lexical_terms(text):
     text = re.sub(r"(?<=\d),(?=\d)", ".", text.casefold().replace("ё", "е"))
+    text = re.sub(r"(?<=[а-я])[-\u00ad][ \t]*\r?\n[ \t]*(?=[а-я])", "", text)
     text = re.sub(r"\bклапан(?:ов|ами|ах|ом|а|у|ы|е)?\b", "клапан", text)
     tokens = [token for token in WORDS.findall(text) if token not in STOP]
     if not hasattr(STEMMERS, "ru"):
@@ -81,11 +114,57 @@ def eligible_passage(hit, question):
     return not hit.get("verified") or hit.get("fault_code") == "F01" or matches_reviewed_topic(hit, question)
 
 
+def reader_neighbors(anchor, by_page):
+    """Find adjacent source windows without changing text or line numbering."""
+    manual, page, digest = anchor["manual_id"], anchor["pdf_page"], anchor["source_sha256"]
+    lines = anchor["text"].strip().splitlines()
+    if not lines:
+        return []
+    neighbors = []
+    here = by_page[manual, page, digest]
+    for hit in here:
+        if hit["source_id"] == anchor["source_id"] or hit["section"] != anchor["section"]:
+            continue
+        other = hit["text"].strip().splitlines()
+        # Ingestion produces 24-line windows with a six-line overlap.
+        for size in range(min(6, len(lines) - 1, len(other) - 1), 1, -1):
+            if lines[-size:] == other[:size] or other[-size:] == lines[:size]:
+                neighbors.append(hit)
+                break
+
+    physical = [hit for hit in here if hit.get("bbox") and hit["quality"] == "text_layer"]
+    if not anchor.get("bbox") or not physical:
+        return neighbors
+    for direction in (-1, 1):
+        # Only the bottom and top text windows may continue across the page boundary.
+        edge = min if direction < 0 else max
+        coordinate = 1 if direction < 0 else 3
+        if anchor["bbox"][coordinate] != edge(hit["bbox"][coordinate] for hit in physical):
+            continue
+        adjacent = [hit for hit in by_page.get((manual, page + direction, digest), ())
+                    if hit.get("bbox") and hit["quality"] == "text_layer"]
+        if not adjacent:
+            continue
+        nearest = (max(adjacent, key=lambda h: h["bbox"][3]) if direction < 0
+                   else min(adjacent, key=lambda h: h["bbox"][1]))
+        if nearest["section"] != anchor["section"]:
+            continue
+        left, right = (nearest, anchor) if direction < 0 else (anchor, nearest)
+        tail, head = left["text"].rstrip(), right["text"].lstrip()
+        if tail and head and not tail.endswith((".", "!", "?")) and (
+            head[0].islower() or (tail.endswith(":") and re.match(r"[-–—•\d]", head))
+        ):
+            neighbors.append(nearest)
+    return neighbors
+
+
 def rank(hits, engine, question, limit=5):
     """Lexical baseline for a portable prepared corpus."""
-    terms = set(lexical_terms(question))
+    terms = set(lexical_terms(topical_question(question)))
+    manuals = requested_manuals(question)
     candidates = [(hit, Counter(lexical_terms(evidence_text(hit))))
-                  for hit in hits if engine in hit["engine_scope"] and eligible_passage(hit, question)]
+                  for hit in hits if engine in hit["engine_scope"] and eligible_passage(hit, question)
+                  and (manuals is None or hit["manual_id"] in manuals)]
     idf = {term: math.log(1 + len(candidates) / (1 + sum(term in tokens for _, tokens in candidates)))
            for term in terms}
     ranked = []
@@ -96,8 +175,8 @@ def rank(hits, engine, question, limit=5):
         score = sum(idf[term] * (1 + math.log(tokens[term])) for term in found)
         ranked.append((score, hit))
     ranked.sort(key=lambda item: (-item[0], item[1]["manual_id"], item[1]["pdf_page"], item[1]["source_id"]))
-    return unique_pages(sorted((hit for _, hit in ranked),
-                               key=lambda hit: not matches_reviewed_topic(hit, question)), limit)
+    return unique_pages(sorted((hit for _, hit in ranked), key=lambda hit: (
+        not characteristic_row(question, hit), not matches_reviewed_topic(hit, question))), limit)
 
 
 @lru_cache(maxsize=16)
@@ -159,7 +238,7 @@ class Knowledge:
         version = self._version(fleet_id, engine)
         if version is None:
             return []
-        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-2-reviewed-property",
+        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-3-requested-manual",
                        mode, limit, " ".join(question.casefold().split()))
         key = "manual-search:" + hashlib.sha256(json.dumps(key_context, ensure_ascii=False).encode()).hexdigest()
         try:
@@ -169,17 +248,21 @@ class Knowledge:
         except RedisError:
             LOG.info("manual_search_cache_unavailable")
 
-        terms = set(lexical_terms(question))
+        topic = topical_question(question)
+        terms = set(lexical_terms(topic))
         if not terms:
             return []
-        sparse_query = sparse(question, query=True)
+        sparse_query = sparse(topic, query=True)
         engine_filter = scope_filter(engine)
+        manuals = requested_manuals(question)
+        if manuals is not None:
+            engine_filter.must.append(models.FieldCondition(key="manual_id", match=models.MatchAny(any=sorted(manuals))))
         count = max(limit * 5, 20)
         params = {"collection_name": f"manuals_{version}", "limit": count,
                   "query_filter": engine_filter, "with_payload": True}
         if mode == "hybrid":
             try:
-                query_vector = next(vectors([question], query=True)).tolist()
+                query_vector = next(vectors([topic], query=True)).tolist()
             except FileNotFoundError:
                 LOG.warning("manual_search_embedding_weights_missing")
                 mode = "lexical"
@@ -197,8 +280,10 @@ class Knowledge:
             point.payload for point in points if point.payload and eligible_passage(point.payload, question)
             and (matches_reviewed_topic(point.payload, question) or overlap(terms, point.payload))
         ]
-        candidates.extend(hit for hit in self._reviewed(version, engine) if matches_reviewed_topic(hit, question))
-        hits = unique_pages(sorted(candidates, key=lambda hit: not matches_reviewed_topic(hit, question)), limit)
+        candidates.extend(hit for hit in self._reviewed(version, engine) if matches_reviewed_topic(hit, question)
+                          and (manuals is None or hit["manual_id"] in manuals))
+        hits = unique_pages(sorted(candidates, key=lambda hit: (
+            not characteristic_row(question, hit), not matches_reviewed_topic(hit, question))), limit)
         try:
             self.cache.setex(key, 180 + int(key[-2:], 16) % 60, json.dumps(hits, ensure_ascii=False))
         except RedisError:
@@ -224,6 +309,9 @@ class Knowledge:
                  if hit.get("source_sha256") and engine in hit["engine_scope"]}
         if not pages:
             return []
+        return [hit for hit in self._page_windows(fleet_id, engine, pages) if hit.get("quality") == "text_layer"]
+
+    def _page_windows(self, fleet_id, engine, pages):
         if self.local:
             candidates = self._local_corpus()
         else:
@@ -231,18 +319,89 @@ class Knowledge:
             if version is None:
                 return []
             criteria = scope_filter(engine)
+            grouped = defaultdict(list)
+            for manual, page, digest in sorted(pages):
+                grouped[manual, digest].append(page)
             criteria.should = [
                 models.Filter(must=[
                     models.FieldCondition(key="manual_id", match=models.MatchValue(value=manual)),
-                    models.FieldCondition(key="pdf_page", match=models.MatchValue(value=page)),
+                    models.FieldCondition(key="pdf_page", match=models.MatchAny(any=numbers)),
                     models.FieldCondition(key="source_sha256", match=models.MatchValue(value=digest)),
-                ]) for manual, page, digest in sorted(pages)
+                ]) for (manual, digest), numbers in grouped.items()
             ]
-            points, _ = self.client.scroll(f"manuals_{version}", scroll_filter=criteria, limit=128,
-                                           with_payload=True, with_vectors=False)
-            candidates = [point.payload for point in points if point.payload]
-        return [hit for hit in candidates if engine in hit["engine_scope"] and hit.get("quality") == "text_layer"
+            candidates = []
+            offset = None
+            while True:
+                points, offset = self.client.scroll(f"manuals_{version}", scroll_filter=criteria, limit=128,
+                                                    offset=offset, with_payload=True, with_vectors=False)
+                candidates.extend(point.payload for point in points if point.payload)
+                if offset is None:
+                    break
+        return [hit for hit in candidates if engine in hit["engine_scope"] and hit.get("text")
                 and (hit["manual_id"], hit["pdf_page"], hit["source_sha256"]) in pages]
+
+    def reader_passages(self, fleet_id, engine, hits, question, *, limit=12):
+        """Keep ranked anchors, complementary windows and page continuations independently citable."""
+        if limit <= 0:
+            return []
+        limit = min(limit, 16)
+        unique = {}
+        for hit in hits:
+            if hit.get("source_sha256") and engine in hit["engine_scope"]:
+                unique.setdefault(hit["source_id"], hit)
+        # Callers may append raw windows to the hybrid page ranking.
+        # A second window on an existing page does not earn another anchor slot.
+        anchors = []
+        seen_pages = set()
+        for hit in unique.values():
+            key = hit["manual_id"], hit["pdf_page"], hit["source_sha256"]
+            if key not in seen_pages:
+                anchors.append(hit)
+                seen_pages.add(key)
+            if len(anchors) == min(5, limit):
+                break
+        pages = {(hit["manual_id"], page, hit["source_sha256"]) for hit in anchors
+                 for page in range(max(1, hit["pdf_page"] - 1), hit["pdf_page"] + 2)}
+        if not pages:
+            return []
+        windows = {hit["source_id"]: hit for hit in self._page_windows(fleet_id, engine, pages)
+                   if hit.get("quality") in {"image_verified", "text_layer"}}
+        by_page = defaultdict(list)
+        for hit in windows.values():
+            by_page[hit["manual_id"], hit["pdf_page"], hit["source_sha256"]].append(hit)
+        terms = set(lexical_terms(question))
+        ranked = {}
+        context = []
+        lower_anchors = []
+        for anchor in anchors:
+            if anchor["source_id"] not in windows:
+                continue
+            hit = windows[anchor["source_id"]]
+            if len(ranked) < max(1, min(5, limit - 2)):
+                ranked[hit["source_id"]] = hit
+            else:
+                lower_anchors.append(hit)
+            connected = reader_neighbors(hit, by_page)
+            def relevance(other):
+                found = terms.intersection(lexical_terms(other["text"]))
+                return (-len(found), other["source_id"])
+
+            cross = sorted((n for n in connected if n["pdf_page"] != hit["pdf_page"]), key=relevance)
+            on_page = sorted((n for n in connected if n["pdf_page"] == hit["pdf_page"]), key=relevance)
+            others = by_page[hit["manual_id"], hit["pdf_page"], hit["source_sha256"]]
+            complementary = [n for n in others if n["source_id"] != hit["source_id"] and n["quality"] == "text_layer"
+                             and terms.intersection(lexical_terms(n["text"]))]
+            same = list({n["source_id"]: n for n in [*on_page, *sorted(complementary, key=relevance)]}.values())
+            context.append([*cross[:1], *same[:1], *cross[1:], *same[1:]])
+        # Keep the strongest page's two different kinds of supporting evidence, then
+        # give every other anchor a turn before taking additional windows from any page.
+        first = context[0][:2] if context else []
+        if context:
+            context[0] = context[0][len(first):]
+        rest = [group[i] for i in range(max(map(len, context), default=0)) for group in context if i < len(group)]
+        for hit in [*first, *lower_anchors, *rest]:
+            ranked.setdefault(hit["source_id"], hit)
+        return list(ranked.values())[:limit]
 
     def find(self, fleet_id, engine, source_id):
         try:
