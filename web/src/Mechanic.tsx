@@ -4,6 +4,8 @@ import {
   outcome, post, type Profile, qualityLabel, scoreLabel, type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 import { SourcePage } from "./SourcePage";
+import { SourcePreview } from "./SourcePreview";
+import { VehiclePhoto } from "./VehiclePhoto";
 import { TicketPreview } from "./TicketPreview";
 
 type Selection = { vehicleId: string; sessionId: string; nonce: number };
@@ -247,10 +249,13 @@ export function Mechanic({ profile, vehicles, selection }: {
   const locked = restoring || busy;
   return <>
     <section hidden={Boolean(source)} aria-label="Диалог диагностики">
-      <div className="page-heading">
-        <h1>Диагностика двигателя</h1>
-        {context && <p>{context.model || context.make}
-          <span aria-hidden="true"> · </span><strong>{context.engine_model}</strong></p>}
+      <div className="page-heading diagnostic-heading">
+        <div>
+          <h1>Диагностика двигателя</h1>
+          {context && <p>{context.model || context.make}
+            <span aria-hidden="true"> · </span><strong>{context.engine_model}</strong></p>}
+        </div>
+        {context && <VehiclePhoto model={context.model}/>}
       </div>
       <div className="work-layout">
         <aside className="panel context-panel" aria-labelledby="context-title">
@@ -298,9 +303,12 @@ export function Mechanic({ profile, vehicles, selection }: {
                   {(message.evidence ?? []).map((entry) =>
                     <button type="button" className="source-card" key={entry.source_id}
                       onClick={(event) => openSource(entry, event.currentTarget)}>
+                      {(entry.verified || entry.quote) &&
+                        <SourcePreview key={`${profile}-${dialog.dialog_id}-${entry.source_id}`}
+                          profile={profile} dialogId={dialog.dialog_id} source={entry}/>}
                       <span className="source-title">{evidenceLabel(entry)}</span>
                       <strong>{entry.manual} · PDF {entry.pdf_page}</strong>
-                      <span className="source-excerpt">{entry.text}</span>
+                      <span className="source-excerpt">{entry.quote || entry.text}</span>
                     </button>)}
                 </article>)}
             </div>

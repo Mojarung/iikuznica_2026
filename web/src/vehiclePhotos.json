@@ -1,0 +1,44 @@
+{
+  "МАЗ-5337": {
+    "src": "/vehicles/fleet-0.webp",
+    "author": "Homoatrox",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "source": "https://commons.wikimedia.org/wiki/File:MAZ_special_truck_1.jpg"
+  },
+  "МАЗ-5551": {
+    "src": "/vehicles/fleet-1.webp",
+    "author": "Homoatrox",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "source": "https://commons.wikimedia.org/wiki/File:MAZ-5551_dump_truck_in_Minsk_04.jpg"
+  },
+  "ПАЗ-3206": {
+    "src": "/vehicles/fleet-2.webp",
+    "author": "Andshel",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "source": "https://commons.wikimedia.org/wiki/File:%D0%9F%D0%90%D0%97-3206.JPG"
+  },
+  "УАЗ Патриот": {
+    "src": "/vehicles/fleet-3.webp",
+    "author": "Retired electrician",
+    "license": "CC0",
+    "licenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "source": "https://commons.wikimedia.org/wiki/File:Moscow,_black_UAZ_Patriot,_April_2025_02.jpg"
+  },
+  "Урал-43206": {
+    "src": "/vehicles/fleet-4.webp",
+    "author": "jeka3000.\n\nOriginal uploader was Jeka3000 at ru.wikipedia",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Ural-43206_transporting_wood.jpg"
+  },
+  "ПАЗ-3205": {
+    "src": "/vehicles/fleet-5.webp",
+    "author": "LIght Dim",
+    "license": "CC0",
+    "licenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "source": "https://commons.wikimedia.org/wiki/File:%D0%9F%D0%90%D0%97-3205_%D0%A1%D0%B8%D0%BC%D0%B5%D0%B8%D0%B7.jpg"
+  }
+}

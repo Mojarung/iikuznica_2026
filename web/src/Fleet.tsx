@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
+import { VehiclePhoto } from "./VehiclePhoto";
 import {
   api, categoryLabel, type Category, type Check, checkDate, type FleetSummary,
   outcome, post, type Profile, qualityLabel, scoreLabel, ticketStateLabel, urgencyLabel,
@@ -120,7 +121,7 @@ export function Fleet({ profile, summary, reload, openCheck }: {
             <li key={vehicle.vehicle_id}>
               <button type="button" className="vehicle-row" aria-pressed={vehicleId === vehicle.vehicle_id}
                 disabled={busy} onClick={() => selectVehicle(vehicle.vehicle_id)}>
-                <div><strong>{vehicle.vehicle_id}</strong><span>{vehicle.garage_no} · {vehicle.engine_model}</span></div>
+                <div><strong>{vehicle.vehicle_id}</strong><span>{vehicle.garage_no} · {vehicle.model || vehicle.make} · {vehicle.engine_model}</span></div>
                 <span className={`status-badge badge-${vehicle.category}`}>
                   {categoryLabel[vehicle.category]}</span>
                 <span className="row-reason">{vehicle.reason}
@@ -131,6 +132,7 @@ export function Fleet({ profile, summary, reload, openCheck }: {
       </section>
       {vehicleId && <section className="panel history-panel" aria-labelledby="history-title">
         <div className="section-header"><h2 id="history-title">История проверок</h2><strong>{vehicleId}</strong></div>
+        {history && <VehiclePhoto model={history.vehicle.model}/>}
         {!history && !error && <p role="status">Загружаем историю…</p>}
         {error && <p className="error" role="alert">{error}</p>}
         {history && checks && <>
