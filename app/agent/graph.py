@@ -16,7 +16,7 @@ from app.agent.evidence import (
 )
 from app.agent.limitations import limitation_for
 from app.agent.quote_reader import read_quotes, reader_fragments
-from app.agent.refusal_reason import explain_external_fact, refers_to_instance, refusal_reason
+from app.agent.refusal_reason import explain_external_fact, hot_adjustment_refusal, missing_manual_requirement, refusal_reason
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
 from app.knowledge.norms import TechnicalNorm
@@ -103,11 +103,7 @@ class Agent:
                         f"{', '.join(conflicting)}. Не могу подтвердить норму для другого двигателя "
                         "в этом диалоге. Выберите соответствующую машину.",
             }}
-        limitation = limitation_for(question)
-        if not limitation:
-            limitation = refusal_reason(question, work_only=True)
-        elif limitation.startswith(("Одного признака", "Диаметра и шага", "Данных о модели двигателя")):
-            limitation = refusal_reason(question) or limitation
+        limitation = refusal_reason(question) or limitation_for(question)
         if limitation:
             return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [], "text": limitation}}
         if TEMPERATURE_FOLLOW_UP.fullmatch(question):
@@ -199,6 +195,8 @@ class Agent:
                               "text": "Поиск по руководствам сейчас недоступен. Повторите вопрос позже."}}
         log.info("search_complete trace_id=%s seconds=%.4f hits=%d", state.get("trace_id"),
                  perf_counter() - start, len(candidates))
+        if not automatic and (cold := hot_adjustment_refusal(question)):
+            return {"reply": {"kind": "evidence", "text": cold, "evidence": []}}
         reply = make_reply(state["engine"], candidates, question, automatic)
         parts = question_parts(question) if not automatic else []
         if not automatic and (parts or not reply.get("subject")) and hasattr(self.knowledge, "page_passages"):
@@ -210,25 +208,19 @@ class Agent:
                             type(exc).__name__)
         part_replies = self.answer_parts(state, parts, candidates, question, reply) if parts else []
         compound = combine_answers(part_replies)
-        record_checked = False
         if compound and all(part_replies):
             reply = compound
         elif not automatic and (parts or not reply.get("subject")):
             excerpt = (descriptive_table_answer(state["engine"], question, candidates)
                        or extract_norm_reply(state["engine"], question, candidates)
-                       or procedure_reply(state["engine"], question, candidates))
-            if not excerpt and not compound and refers_to_instance(question):
-                record_checked = True
-                reason = refusal_reason(question) or self.case_record_reason(question, 8, state.get("trace_id"))
-                if reason:
-                    return {"reply": {"kind": "evidence", "text": reason, "evidence": []}}
-            excerpt = excerpt or self.pick_excerpt(state, question, candidates)
+                       or procedure_reply(state["engine"], question, candidates)
+                       or self.pick_excerpt(state, question, candidates))
             reply = excerpt or compound or reply
         if not automatic and reply["text"].startswith(NO_EVIDENCE):
             # A related manual page cannot establish an instance-specific fact.
-            reason = refusal_reason(state["question"])
-            remaining = min(4.0, 24.0 - (perf_counter() - start))
-            if not reason and not record_checked and remaining >= 1:
+            reason = refusal_reason(state["question"]) or missing_manual_requirement(question)
+            remaining = min(5.0, 25.0 - (perf_counter() - start))
+            if not reason and remaining >= 1:
                 reason = self.case_record_reason(state["question"], remaining, state.get("trace_id"))
             return {"reply": {"kind": "evidence", "text": reason or NO_EVIDENCE, "evidence": []}}
         if not automatic and diagnosis.get("status") in {"normal", "check_failed"}:
