@@ -83,3 +83,17 @@ def test_reason_names_the_information_needed_to_make_the_decision(question, expe
 ])
 def test_documentation_questions_continue_to_search(question):
     assert limitation_for(question) is None
+
+
+def test_external_fact_refusal_has_no_manual_evidence():
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    agent = Agent(Settings(llm_model=None, reader_model=None), http=object(), knowledge=object())
+    result = agent.choose({
+        "intent": "question", "engine": "ЯМЗ-536",
+        "question": "Подтверди покрытие по гарантии. Оплату именно нашего ремонта ещё не согласовали.",
+    })
+    assert result["tool"] == "refuse"
+    assert result["reply"]["evidence"] == []
+    assert "условия гарантии" in result["reply"]["text"]
