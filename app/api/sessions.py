@@ -3,14 +3,15 @@ import re
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StringConstraints
 
-from app.agent.evidence import mentioned_engines
+from app.agent.evidence import mentioned_engines, unusable_diagnosis_reason
 from app.api.dependencies import Profile, database, profile
 from app.integrations.ml import DiagnosisError
+from app.knowledge.catalog import MANUALS
 from app.tickets import service
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,21 @@ def dialog_response(conn, row: dict):
     return {key: row[key] for key in (
         "dialog_id", "version", "vehicle_id", "session_id", "messages", "diagnosis", "pending",
     )} | {"ticket": ticket}
+
+
+@router.get("")
+def list_dialogs(
+    offset: int = Query(default=0, ge=0), user: Profile = Depends(profile), conn=Depends(database),
+):
+    rows = conn.execute(
+        """SELECT dialog_id, vehicle_id, session_id, updated_at,
+                  COALESCE(left(jsonb_path_query_first(messages, '$[*] ? (@.role == "user")')->>'text', 100),
+                           diagnosis->>'anomaly_title', 'Диагностика записи') AS title
+           FROM dialogs WHERE fleet_id = %s AND owner = %s
+           ORDER BY updated_at DESC, dialog_id DESC LIMIT 31 OFFSET %s""",
+        (user.fleet_id, user.owner, offset),
+    ).fetchall()
+    return {"items": rows[:30], "has_more": len(rows) > 30}
 
 
 @router.post("", status_code=201)
@@ -154,25 +170,41 @@ def automatic_evidence(app, row, trace_id):
         release_turn(app.state.pool, row)
 
 
-def prepare_draft(conn, row):
+def require_ticket_diagnosis(row):
     diagnosis = row["diagnosis"] or {}
+    if reason := unusable_diagnosis_reason(diagnosis):
+        raise HTTPException(422, reason)
     if diagnosis.get("status") != "anomaly":
         raise HTTPException(422, "Для черновика нужна аномалия в результате текущей проверки.")
-    current_evidence = []
+    return diagnosis
+
+
+def ticket_evidence(row, anomaly_type):
+    evidence = {}
     for message in reversed(row["messages"]):
         if message.get("kind") == "verdict":
             break
-        current_evidence.extend(message.get("evidence", []))
-    evidence = {
-        item["source_id"]: item for item in current_evidence
-        if item.get("verified") and row["engine"] in item.get("engine_scope", [])
-        and item.get("answer_text") and item.get("fault_code") == diagnosis["anomaly_type"]
-    }
+        for item in message.get("evidence", []):
+            if (item.get("verified") is not True or item.get("fault_code") != anomaly_type
+                    or row["engine"] not in item.get("engine_scope", [])):
+                continue
+            manual = MANUALS.get(item.get("manual_id"))
+            page = item.get("pdf_page")
+            quote = " ".join(item.get("text", "").split())
+            if (manual and row["engine"] in manual.engines and item.get("manual") == manual.designation
+                    and type(page) is int and 1 <= page <= manual.pages and 0 < len(quote) <= 1500):
+                evidence[item["source_id"]] = item | {"operation": quote}
+    return evidence
+
+
+def prepare_draft(conn, row):
+    diagnosis = require_ticket_diagnosis(row)
+    evidence = ticket_evidence(row, diagnosis["anomaly_type"])
     return service.prepare(
         conn, row["fleet_id"], row["vehicle_id"], row["session_id"], diagnosis["anomaly_type"],
         list(evidence.values()),
-        conclusion=f"По записи предполагается неисправность узла: {diagnosis['anomaly_title']}. Нужна дефектовка.",
-        operations=[item["answer_text"] for item in evidence.values()],
+        conclusion=f"Инженерная гипотеза по записи — {diagnosis['anomaly_title']}. Нужна очная дефектовка.",
+        operations=[item["operation"] for item in evidence.values()],
     )
 
 
@@ -236,7 +268,8 @@ def run_turn(
             intent = "question" if is_question else "diagnose"
             result = run_graph(app, row, intent, trace_id, **({"question": body.question} if is_question else {}))
         diagnosis = result.get("diagnosis", row["diagnosis"])
-        pending = result["tool"] == "diagnose" and diagnosis["status"] == "anomaly"
+        pending = (result["tool"] == "diagnose" and diagnosis["status"] == "anomaly"
+                   and not unusable_diagnosis_reason(diagnosis))
         reply = result["reply"]
         if result.get("model_status"):
             reply = reply | {"model_status": result["model_status"]}

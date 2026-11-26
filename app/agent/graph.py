@@ -9,7 +9,8 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 
 from app.agent.evidence import (
-    NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, TRAVEL, VALVE_CLEARANCE, ReferenceChoice, cited_excerpt,
+    NO_EVIDENCE, POSITION_CLAUSE, POSITION_QUESTION, TEMPERATURE_FOLLOW_UP, TRAVEL, VALVE_CLEARANCE,
+    VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
     combine_answers, make_reply, make_verdict, mentioned_engines, question_parts, ranked_excerpts,
 )
 from app.agent.tools import TOOLS, RouteChoice
@@ -226,6 +227,8 @@ class Agent:
         return {"reply": reply}
 
     def answer_parts(self, state, parts, initial, question, full_reply):
+        from app.knowledge.retrieve import lexical_terms
+
         replies = []
         for part in parts:
             try:
@@ -242,11 +245,18 @@ class Agent:
             if not answer.get("subject"):
                 answer = (extract_norm_reply(state["engine"], part, compatible)
                           or procedure_reply(state["engine"], part, compatible))
-            if not answer and full_reply.get("subject"):
+            if (not answer and full_reply.get("subject") == VALVE_CLEARANCE
+                    and VALVE_TIMING_CLAUSE.fullmatch(part) and full_reply["evidence"]):
+                answer = full_reply
+            if not answer and full_reply.get("subject") and full_reply["evidence"]:
                 source = full_reply["evidence"][0]
                 condition = (source.get("norm") or {}).get("condition", "")
                 if (re.fullmatch(r"при какой температуре(?: должно быть)?(?: по руководству)?", part, re.I)
                         and re.search(r"°\s*[CС]", condition)):
+                    answer = full_reply
+                elif (POSITION_QUESTION.search(part) and re.search(r"\b(?:он|она|оно|они|его|е[её]|их)\b", part, re.I)
+                      and POSITION_CLAUSE.search(source.get("answer_text", ""))
+                      and set(lexical_terms(part)) & set(lexical_terms(source["answer_text"]))):
                     answer = full_reply
                 elif (re.fullmatch(r"что (?:делать|сделать)(?: дальше| с (?:ним|ней|так\w+ \w+))?", part, re.I)
                       and "превышают верхний предел" in full_reply["text"]

@@ -61,6 +61,31 @@ def test_verified_clearance_pages_preserve_numbers_and_coordinates(manual_id, pa
     assert any("холодном двигателе" in item["text"] for item in verified)
 
 
+@pytest.mark.parametrize(("page", "time_phrase"), [(269, "15 мин"), (276, "15 минут")])
+def test_yamz_repair_clearance_source_has_the_original_time_and_bbox(page, time_phrase):
+    from app.knowledge.catalog import MANUALS
+    from app.knowledge.ingest import PdfDocument, compact, page_fragments, sha256_file
+
+    manual = MANUALS["yamz-236-rk"]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires customer-provided manuals")
+    with PdfDocument(path) as document, closing(document[page - 1]) as pdf_page:
+        hits, _ = page_fragments(manual, pdf_page, page, sha256_file(path))
+    source, = [hit for hit in hits if hit["verified"]]
+    assert "не ранее, чем через " + time_phrase in compact(source["text"])
+    assert source["engine_scope"] == ["ЯМЗ-236М2"] and source["bbox"] and source["fault_code"] is None
+
+
+def test_oil_pressure_norm_accepts_a_completed_warmup_but_not_its_negation():
+    from app.knowledge.catalog import reviewed_passages
+
+    norm = next(proof.norm for _, proof in reviewed_passages("yamz-536-re")
+                if proof.section == "Давление масла на номинальных оборотах")
+    assert norm.applies_to("Какое давление масла при номинальной частоте, если мотор прогрелся?")
+    assert not norm.applies_to("Какое давление масла на номинальной частоте, пока мотор не прогрелся?")
+
+
 @pytest.mark.parametrize(("page", "phrase", "scope"), [
     (26, "неэтилированный бензин", ["ЗМЗ-40904.10", "ЗМЗ-40905.10"]),
     (42, "ранних лет выпуска", ["ЗМЗ-40904.10"]),

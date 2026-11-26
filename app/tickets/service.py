@@ -102,14 +102,16 @@ def prepare(
                        WHERE id = %s RETURNING *""",
                     (anomaly_type, *fields, Jsonb(references), proposed_operations, row["id"]),
                 ).fetchone()
-            elif (references and row["state"] == "draft"
-                  and row["anomaly_type"] == anomaly_type and not row["verified_operations"]):
+            elif (references and row["state"] == "draft" and row["anomaly_type"] == anomaly_type
+                  and (row["verified_operations"] != proposed_operations.obj or row["references_data"] != references)):
+                updated_operations = proposed_operations
+                if row["operations"] and set(row["operations"]).issubset(proposed_operations.obj):
+                    updated_operations = Jsonb(row["operations"])
                 row = connection.execute(
                     """UPDATE tickets SET references_data = %s, verified_operations = %s,
-                           version = version + 1, updated_at = now(),
-                           operations = COALESCE(NULLIF(operations, '[]'::jsonb), %s)
+                           version = version + 1, updated_at = now(), operations = %s
                        WHERE id = %s RETURNING *""",
-                    (Jsonb(references), proposed_operations, proposed_operations, row["id"]),
+                    (Jsonb(references), proposed_operations, updated_operations, row["id"]),
                 ).fetchone()
     return _public(row)
 
@@ -130,7 +132,7 @@ def edit(connection: Connection, fleet_id: str, vehicle_id: str, session_id: str
 
 
 def confirm(connection: Connection, fleet_id: str, vehicle_id: str, session_id: str, version: int,
-            *, anomaly_type: str, trace_id: str | None = None) -> dict:
+            *, anomaly_type: str, trace_id: str | None = None, evidence: dict | None = None) -> dict:
     with connection.transaction():
         row = _lock(connection, fleet_id, vehicle_id, session_id, version)
         if row["anomaly_type"] != anomaly_type:
@@ -143,6 +145,11 @@ def confirm(connection: Connection, fleet_id: str, vehicle_id: str, session_id: 
             raise TicketError(422, "Для отправки нужны операции и применимые страницы руководства.")
         if not set(row["operations"]).issubset(row["verified_operations"]):
             raise TicketError(422, "Верните подтверждённые руководством операции или заново подготовьте черновик.")
+        if evidence is not None:
+            current_operations = {item["operation"] for item in evidence.values()}
+            if (not set(row["operations"]).issubset(current_operations)
+                    or any(reference.get("source_id") not in evidence for reference in row["references_data"])):
+                raise TicketError(422, "Заново подготовьте черновик с подтверждёнными страницами из текущего диалога.")
         if row["spare_parts"]:
             raise TicketError(422, "Очистите список запчастей. Для этой заявки нет подтверждённого перечня.")
         row = connection.execute(

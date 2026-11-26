@@ -1,5 +1,22 @@
 import httpx
 
+
+def test_camshaft_citations_keep_the_shaft_and_fastener_from_the_question():
+    from dataclasses import asdict
+    from app.agent.evidence import question_parts
+    from app.knowledge.catalog import VISUALLY_VERIFIED, matches_reviewed_topic
+
+    def source(page):
+        passage = VISUALLY_VERIFIED["yamz-536-rk", page]
+        return asdict(passage) | {"verified": True, "answer_text": passage.answer}
+
+    question = "Каким моментом затянуть болты М10 распределительного вала и как вал должен вращаться после установки?"
+    torque, rotation = question_parts(question)
+    assert matches_reviewed_topic(source(336), torque)
+    assert matches_reviewed_topic(source(337), rotation)
+    assert not matches_reviewed_topic(source(336), torque.replace("М10", "М8"))
+    assert not matches_reviewed_topic(source(337), "Как должен вращаться коленчатый вал после установки?")
+
 from app.agent.graph import Agent
 from app.config import Settings
 
@@ -24,6 +41,25 @@ def test_each_subquestion_retrieves_and_cites_its_own_reviewed_passage():
         )["reply"]
     assert [item["source_id"] for item in reply["evidence"]] == ["filter", "drain"]
     assert first["answer_text"] in reply["text"] and second["answer_text"] in reply["text"]
+
+
+def test_location_in_reviewed_limit_also_answers_the_elliptical_followup():
+    source = dict(source_id="sled", engine_scope=["ЯМЗ-536"], verified=True,
+                  topics=["ползун", "износ"], pdf_page=30,
+                  answer_text="Допустимый износ ползуна составляет 0,20 мм. "
+                              "Наибольший износ находится в верхней части ползуна.")
+
+    class Manuals:
+        def search(self, *args):
+            return [source]
+
+    with httpx.Client() as http:
+        reply = Agent(Settings(llm_model=None), http, Manuals()).turn(
+            "question", fleet_id="demo", vehicle_id="demo", session_id="demo", engine="ЯМЗ-536",
+            question="Какой износ ползуна допустим и где на ползуне он обычно максимальный?",
+        )["reply"]
+    assert "недостаточно" not in reply["text"]
+    assert reply["text"].count(source["answer_text"]) == 1
 
 
 def test_observation_comparison_requires_a_single_measurement_in_matching_units():
