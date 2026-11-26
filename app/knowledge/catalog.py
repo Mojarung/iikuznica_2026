@@ -1,6 +1,8 @@
 import re
 from dataclasses import dataclass
 
+from app.knowledge.norms import TechnicalNorm
+
 
 @dataclass(frozen=True)
 class Manual:
@@ -24,6 +26,7 @@ class ReviewedPassage:
     topics: tuple[str, ...] = ()
     engine_scope: tuple[str, ...] = ()
     bbox: tuple[float, float, float, float] | None = None
+    norm: TechnicalNorm | None = None
 
 
 MANUALS = {manual.id: manual for manual in (
@@ -183,9 +186,108 @@ VISUALLY_VERIFIED = {
 }
 
 
+WARM_ENGINE = r"прогрет|разогрет|рабоч\w+\s+температур"
+NOMINAL_SPEED = r"номинальн"
+IDLE_SPEED = r"холост"
+OTHER_PRESSURE_REGIME = r"холодн|обкатк|после\s+длительн\w+\s+эксплуатац|изнош"
+PRESSURE_TOPICS = (r"давлен", r"масл|маслян")
+
+MEASURED_PASSAGES = (
+    ("yamz-236-re", 19, ReviewedPassage(
+        "4268a9519e02a668a826fe6d154de0360f6767015868ca2de7410ba570d73dd1",
+        "2. давление масла на прогретом двигателе должно быть",
+        ") при 2100 об/мин", "Давление масла при номинальной частоте", None, "", PRESSURE_TOPICS,
+        norm=TechnicalNorm("Давление масла", "400", "700", "кПа",
+                           "прогретый двигатель, номинальная частота 2100 об/мин",
+                           (WARM_ENGINE, rf"{NOMINAL_SPEED}|\b2100\s*об"),
+                           (IDLE_SPEED, OTHER_PRESSURE_REGIME)),
+    )),
+    ("yamz-236-re", 19, ReviewedPassage(
+        "4268a9519e02a668a826fe6d154de0360f6767015868ca2de7410ba570d73dd1",
+        "2. давление масла на прогретом двигателе должно быть",
+        "коленчатого вала. после длительной эксплуатации допускается",
+        "Давление масла на холостом ходу", None, "", PRESSURE_TOPICS,
+        norm=TechnicalNorm("Давление масла", "100", None, "кПа",
+                           "прогретый двигатель, минимальная частота холостого хода",
+                           (WARM_ENGINE, IDLE_SPEED), (NOMINAL_SPEED, OTHER_PRESSURE_REGIME)),
+    )),
+    ("yamz-536-re", 158, ReviewedPassage(
+        "402bc070b9f63d9aab3058e44e8418fcfaf5b9198f7a22a4cc93d9bbef94a7c3",
+        "3. давление масла в магистрали блока прогретого двигателя",
+        ") при номинальной частоте вращения", "Давление масла на номинальных оборотах",
+        None, "", PRESSURE_TOPICS,
+        norm=TechnicalNorm("Давление масла в магистрали блока", "400", "635", "кПа",
+                           "двигатель прогрет до рабочей температуры 80–100 °C, номинальная частота",
+                           (WARM_ENGINE, NOMINAL_SPEED), (IDLE_SPEED, OTHER_PRESSURE_REGIME)),
+    )),
+    ("yamz-536-re", 158, ReviewedPassage(
+        "402bc070b9f63d9aab3058e44e8418fcfaf5b9198f7a22a4cc93d9bbef94a7c3",
+        "3. давление масла в магистрали блока прогретого двигателя",
+        "вращения коленчатого вала 700±50 мин-1.", "Давление масла на холостом ходу",
+        None, "", PRESSURE_TOPICS,
+        norm=TechnicalNorm("Давление масла в магистрали блока", "100", None, "кПа",
+                           "двигатель прогрет до рабочей температуры 80–100 °C, "
+                           "минимальный холостой ход 700±50 об/мин",
+                           (WARM_ENGINE, IDLE_SPEED), (NOMINAL_SPEED, OTHER_PRESSURE_REGIME)),
+    )),
+    ("yamz-236-rk", 267, ReviewedPassage(
+        "231e067ea9d220dec0ab7629bf19fbbf59d29e01d81e9f3bf5b0b1dee76a141b",
+        "6.3.6 давление масла в магистрали при температуре масла 80-100ºс",
+        "холостого хода. в начале холодной обкатки", "Давление масла при технологической обкатке",
+        None, "", PRESSURE_TOPICS,
+        norm=TechnicalNorm("Давление масла в магистрали", "400", "700", "кПа",
+                           "технологическая обкатка, масло 80–100 °C, номинальная частота",
+                           (r"обкатк", NOMINAL_SPEED), (IDLE_SPEED, r"холодн")),
+    )),
+    ("zmz-5234-rk", 90, ReviewedPassage(
+        "1abd24d9c7f81167a895bec4372bc439e85995aa6207349d8b6e8edb4eac9c09",
+        "наибольшей величины износ достигает в верхней части гильзы",
+        "прогрессивно нарастает износ шеек коленчатого вала.", "Дефектовка гильзы цилиндра", None,
+        "Наибольший износ — в верхней части гильзы, напротив верхнего компрессионного кольца "
+        "при поршне в ВМТ.", (r"гильз", r"износ"),
+        norm=TechnicalNorm("Допустимый износ гильзы", None, "0.3", "мм",
+                           "дефектовка гильзы цилиндра", excludes=(r"фланец|толщин",)),
+    )),
+    ("zmz-5234-rk", 65, ReviewedPassage(
+        "1abd24d9c7f81167a895bec4372bc439e85995aa6207349d8b6e8edb4eac9c09",
+        "при регулировке величины зазора между электродами свечи",
+        "0,85…1,0 мм. зазор измеряется круглым щупом (рис.39).", "Зазор свечей зажигания",
+        None, "Зазор измеряют круглым щупом.", (r"свеч|электрод", r"зазор"),
+        norm=TechnicalNorm("Зазор между электродами свечи", "0.85", "1.0", "мм",
+                           "проверка зазора круглым щупом"),
+    )),
+    ("zmz-5234-rk", 28, ReviewedPassage(
+        "1abd24d9c7f81167a895bec4372bc439e85995aa6207349d8b6e8edb4eac9c09",
+        "проверять уровень масла необходимо ежедневно перед первым запуском", "превышая её.",
+        "Проверка уровня масла после остановки или доливки", None,
+        "Уровень контролируют между отметками «0» и «П».", (r"масл", r"уровен|щуп"),
+        norm=TechnicalNorm("Выдержка перед проверкой уровня масла", "10", None, "минут",
+                           "горизонтальная площадка, после работы двигателя или доливки масла",
+                           (r"выждат|подожд|минут|после|времен",)),
+    )),
+    ("zmz-4090-re-rk", 95, ReviewedPassage(
+        "99cf64334c578d668ce67bc4c9a1d7b0bb1e9c59ddac982b6061ea18533a7147",
+        "проверку уровня производить при нахождении автомобиля на ровной горизонтальной площадке",
+        "указателя, не превышая её.", "Проверка уровня масла после остановки или доливки", None,
+        "Уровень контролируют между отметками MIN и MAX.", (r"масл", r"уровен|щуп"),
+        norm=TechnicalNorm("Выдержка перед проверкой уровня масла", "5", None, "минут",
+                           "горизонтальная площадка, после остановки двигателя или доливки масла",
+                           (r"выждат|подожд|минут|после|времен",)),
+    )),
+)
+
+
+def reviewed_passages(manual_id):
+    originals = [(page, proof) for (key, page), proof in VISUALLY_VERIFIED.items() if key == manual_id]
+    measured = [(page, proof) for key, page, proof in MEASURED_PASSAGES if key == manual_id]
+    return sorted(originals + measured, key=lambda item: item[0])
+
+
 def matches_reviewed_topic(hit: dict, question: str) -> bool:
     topics = hit.get("topics")
-    return bool(hit.get("verified") and topics and all(re.search(topic, question, re.I) for topic in topics))
+    if not (hit.get("verified") and topics and all(re.search(topic, question, re.I) for topic in topics)):
+        return False
+    return not hit.get("norm") or TechnicalNorm(**hit["norm"]).applies_to(question)
 
 
 def normalize_engines(text: str) -> str:

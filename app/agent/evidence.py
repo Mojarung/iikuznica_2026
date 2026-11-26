@@ -4,6 +4,7 @@ from unicodedata import normalize
 from pydantic import BaseModel, Field
 
 from app.knowledge.catalog import MANUALS, applicable_engines, matches_reviewed_topic
+from app.knowledge.norms import TechnicalNorm
 
 
 NO_EVIDENCE = (
@@ -145,15 +146,17 @@ def make_reply(engine: str, candidates: list[dict], question: str, automatic=Fal
         applicable = [e for e in applicable if e.get("fault_code") != "F01"]
     valve_question = bool(VALVE.search(question) and CLEARANCE.search(question))
     verified = next((
-        e for e in applicable if e.get("verified") and e.get("answer_text")
+        e for e in applicable if e.get("verified") and (e.get("answer_text") or e.get("norm"))
         and ((e.get("fault_code") == "F01" and valve_question)
              or (not automatic and matches_reviewed_topic(e, question)))
     ), None)
     if verified:
         prefix = "Проверка для предполагаемого узла. " if automatic else ""
         subject = VALVE_CLEARANCE if verified.get("fault_code") == "F01" else f"reviewed:{verified['source_id']}"
-        return {"kind": "evidence", "subject": subject,
-                "text": prefix + verified["answer_text"], "evidence": [verified]}
+        answer = verified.get("answer_text", "")
+        if norm := verified.get("norm"):
+            answer = " ".join(filter(None, (TechnicalNorm(**norm).render(), answer)))
+        return {"kind": "evidence", "subject": subject, "text": prefix + answer, "evidence": [verified]}
     # An unreviewed excerpt can be opened as a source candidate. It does not establish a procedure or a limit.
     applicable = [e for e in applicable if not e.get("verified")]
     if applicable:

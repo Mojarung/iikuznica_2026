@@ -256,6 +256,30 @@ def test_reviewed_fact_is_bound_to_its_subject_and_engine():
     assert not make_reply("ЯМЗ-236М2", [fact], "Какова температура масла?")["evidence"]
 
 
+@pytest.mark.parametrize(("question", "answered"), [
+    ("Какое давление масла у прогретого двигателя на номинальных оборотах?", True),
+    ("Какое давление масла у прогретого двигателя на холостом ходу?", False),
+    ("Какое давление масла у холодного двигателя на номинальных оборотах?", False),
+    ("Какое давление масла у прогретого двигателя?", False),
+    ("Какое давление масла у прогретого двигателя на номинальных и холостых оборотах?", False),
+])
+def test_structured_norm_requires_its_verified_conditions(question, answered):
+    from app.agent.evidence import make_reply
+
+    fact = {
+        "source_id": "rated-pressure", "engine_scope": ["ЯМЗ-236М2"], "verified": True,
+        "topics": ["давлен", "масл"],
+        "norm": {"parameter": "Давление масла", "minimum": "410", "maximum": "620", "unit": "кПа",
+                 "condition": "прогретый двигатель, номинальные обороты",
+                 "requires": ["прогрет", "номинальн"], "excludes": ["холост", "холодн"]},
+    }
+    reply = make_reply("ЯМЗ-236М2", [fact], question)
+    assert ("410–620 кПа" in reply["text"]) is answered
+    if answered:
+        assert fact["norm"]["condition"] in reply["text"]
+        assert reply["evidence"][0]["source_id"] == "rated-pressure"
+
+
 def test_only_own_dialog_can_supply_subject_for_a_temperature_follow_up(pg):
     from pathlib import Path
 
