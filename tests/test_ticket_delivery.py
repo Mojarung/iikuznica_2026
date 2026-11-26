@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 from threading import Barrier
+from time import monotonic, sleep
 from uuid import uuid4
 
 import httpx
@@ -52,7 +53,7 @@ def connect():
 
         try:
             with open_db() as connection:
-                for name in ("001_fleet.sql", "003_tickets.sql"):
+                for name in ("001_fleet.sql", "003_tickets.sql", "005_ticket_evidence.sql"):
                     connection.execute((Path("migrations") / name).read_text(encoding="utf-8"))
                 connection.execute(
                     "INSERT INTO vehicles (fleet_id, vehicle_id, profile) VALUES (%s, %s, '{}')",
@@ -131,6 +132,23 @@ def test_unverified_work_stays_draft(connect):
             confirm(connection, *PAIR, current["version"], anomaly_type="F01")
         assert unsupported.value.status == 422
         assert event(connection) is None
+
+
+@pytest.mark.parametrize(("operations", "parts"), [
+    (["Заменить турбокомпрессор"], []),
+    (["Проверить тепловые зазоры по руководству"], ["Турбокомпрессор"]),
+])
+def test_edits_without_support_cannot_create_an_outbox_event(connect, operations, parts):
+    from app.tickets.service import TicketError, confirm, edit
+
+    with connect() as connection:
+        initial = draft(connection)
+        edited = edit(connection, *PAIR, initial["version"], conclusion="Требуется дефектовка.",
+                      urgency="high", operations=operations, spare_parts=parts)
+        with pytest.raises(TicketError) as error:
+            confirm(connection, *PAIR, edited["version"], anomaly_type="F01")
+        assert error.value.status == 422
+        assert connection.execute("SELECT count(*) AS count FROM ticket_outbox").fetchone()["count"] == 0
 
 
 def test_new_evidence_fills_an_empty_draft_and_requires_fresh_confirmation(connect):
@@ -291,3 +309,57 @@ def test_malformed_queue_message_is_dead_lettered(connect, toir, broker):
         assert not consume_one(connection, channel, toir, "http://testserver", queue)
     assert channel.queue_declare(f"{queue}.dead", passive=True).method.message_count == 1
     assert toir.get("/health").json()["tickets"] == 0
+
+
+def test_exhausted_delivery_moves_queued_ticket_to_review_without_post(connect, toir, broker):
+    from app.tickets.service import confirm, get
+    from app.workers.outbox import consume_dead_one, declare_queue, publish_pending
+
+    channel, queue = broker
+    declare_queue(channel, queue)
+    channel.confirm_delivery()
+    with connect() as connection:
+        confirm(connection, *PAIR, draft(connection)["version"], anomaly_type="F01")
+        assert publish_pending(connection, channel, queue) == 1
+        deadline = monotonic() + 5
+        while not channel.queue_declare(f"{queue}.dead", passive=True).method.message_count:
+            assert monotonic() < deadline, "RabbitMQ did not dead-letter the exhausted delivery"
+            delivery, _, _ = channel.basic_get(queue, auto_ack=False)
+            if delivery:
+                channel.basic_reject(delivery.delivery_tag, requeue=True)
+            else:
+                sleep(0.01)
+        assert get(connection, *PAIR)["state"] == "queued"
+        assert consume_dead_one(connection, channel, queue)
+        assert not consume_dead_one(connection, channel, queue)
+        ticket = get(connection, *PAIR)
+        assert ticket["state"] == "review"
+        assert ticket["external_id"] is None
+        assert ticket["outcome_reason"]
+    assert toir.get("/health").json()["tickets"] == 0
+
+
+def test_dead_letter_does_not_override_in_flight_receipt_or_registered_ticket(connect, toir):
+    from app.tickets.dispatch import claim_delivery, deliver_event, mark_dead_delivery
+    from app.tickets.service import confirm, get
+
+    with connect() as connection:
+        confirm(connection, *PAIR, draft(connection)["version"], anomaly_type="F01")
+        outgoing = event(connection)
+        keys = (outgoing["id"], outgoing["ticket_id"], outgoing["ticket_version"])
+        assert not mark_dead_delivery(connection, keys[0], uuid4(), keys[2])
+        assert get(connection, *PAIR)["state"] == "queued"
+
+        def accept_while_duplicate_is_dead(request):
+            with connect() as concurrent:
+                assert not mark_dead_delivery(concurrent, *keys)
+                assert get(concurrent, *PAIR)["state"] == "sending"
+            response = toir.post("/tickets", json=json.loads(request.content))
+            return httpx.Response(response.status_code, json=response.json())
+
+        with httpx.Client(transport=httpx.MockTransport(accept_while_duplicate_is_dead)) as client:
+            assert deliver_event(connection, client, "http://toir", *keys).external_id == "TKT-0001"
+        assert not mark_dead_delivery(connection, *keys)
+        assert claim_delivery(connection, *keys) is None
+        assert get(connection, *PAIR)["state"] == "registered"
+    assert toir.get("/health").json()["tickets"] == 1
