@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.codegraph/
+materials/
+prepared/
+node_modules/
+dist/
+playwright-report/
+test-results/
