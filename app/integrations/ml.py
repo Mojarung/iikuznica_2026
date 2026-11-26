@@ -4,6 +4,26 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 
+FUEL_CONFLICTS = {
+    ("бензин", "F08"): "Дизельная топливоподача",
+    ("дизель", "F13"): "Подача бензина",
+}
+
+
+def diagnosis_conflict(result: dict, engine: str, fuel: str | None) -> str | None:
+    if result.get("status") != "anomaly":
+        return None
+    code = result.get("anomaly_type")
+    fuel = (fuel or "").strip().casefold()
+    if system := FUEL_CONFLICTS.get((fuel, code)):
+        return (f"Ошибка модели. В карточке указан двигатель {engine}, топливо — {fuel}. "
+                f"Модель вернула {code} «{system}». Тип сигнала не подходит этому двигателю. "
+                "По этому результату вывод о неисправности сделать нельзя. Повторите проверку "
+                "или передайте машину на очную дефектовку. Для такого сигнала нет применимого основания "
+                "в руководстве двигателя. Заявка в ТОиР недоступна до уточнения.")
+    return None
+
+
 class Diagnosis(BaseModel):
     vehicle_id: str
     session_id: str

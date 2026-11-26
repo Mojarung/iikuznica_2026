@@ -59,6 +59,7 @@ def prepare(
 @router.patch("")
 def edit(dialog_id: UUID, body: Edit, user: Profile = Depends(profile), conn=Depends(database)):
     row = get_dialog(conn, user, dialog_id)
+    require_ticket_diagnosis(row)
     return service.edit(
         conn, user.fleet_id, row["vehicle_id"], row["session_id"], body.version,
         **body.model_dump(exclude={"version"}),

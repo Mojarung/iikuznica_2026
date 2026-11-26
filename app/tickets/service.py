@@ -6,6 +6,15 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 
+def suggest_urgency(anomaly_type: str, anomaly_score: float | None) -> str:
+    if anomaly_type in {"F02", "F03"}:
+        return "high"
+    base = "low" if anomaly_type == "F11" else "medium"
+    if anomaly_score is not None and anomaly_score >= 0.85:
+        return "medium" if base == "low" else "high"
+    return base
+
+
 class TicketError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)

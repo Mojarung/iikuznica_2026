@@ -13,6 +13,7 @@ from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
     VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
     combine_answers, make_reply, make_verdict, mentioned_engines, question_parts, ranked_excerpts, reviewed_clause,
+    unusable_diagnosis_reason,
 )
 from app.agent.limitations import limitation_for
 from app.agent.quote_reader import read_quotes, reader_fragments
@@ -45,6 +46,7 @@ class Turn(TypedDict, total=False):
     vehicle_id: str
     session_id: str
     engine: str
+    fuel: str
     question: str
     previous_subject: str | None
     diagnosis: dict | None
@@ -174,12 +176,15 @@ class Agent:
         log.info("tool=diagnose trace_id=%s", state.get("trace_id"))
         result = diagnose(self.http, self.settings.ml_url, state["vehicle_id"], state["session_id"])
         snapshot = result.model_dump(mode="json")
-        return {"diagnosis": snapshot, "reply": make_verdict(snapshot)}
+        return {"diagnosis": snapshot,
+                "reply": make_verdict(snapshot, state["engine"], state.get("fuel", ""))}
 
     def search(self, state: Turn) -> dict:
         log.info("tool=search_manuals trace_id=%s", state.get("trace_id"))
         automatic = state["intent"] == "automatic"
         diagnosis = state.get("diagnosis") or {}
+        if automatic and (reason := unusable_diagnosis_reason(diagnosis, state["engine"], state.get("fuel", ""))):
+            return {"reply": {"kind": "evidence", "text": reason, "evidence": []}}
         if automatic and diagnosis.get("anomaly_type") == "F01":
             question = VALVE_QUERY
         elif automatic:
