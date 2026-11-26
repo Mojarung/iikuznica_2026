@@ -166,12 +166,14 @@ def compare_measured_difference(question, quotes):
             f"{limit['value']} {limit['unit']}. Условие руководства не выполнено.")
 
 
-def recovery_fragments(question, fragments, selection):
+def recovery_fragments(question, fragments, selection, *, reconsider_sources=False):
     # Reconsider highly relevant instructions the first answer did not cite.
     # A local passage with several matching terms is stronger than terms
     # scattered across an entire table or the page's boilerplate.
     terms = set(lexical_terms(question))
     proposed = {p.fragment - 1 for p in selection.passages}
+    if not reconsider_sources:
+        return [hit for index, hit in enumerate(fragments) if index in proposed]
     def priority(item):
         index, hit = item
         lines = [terms.intersection(lexical_terms(line)) for line in hit["text"].splitlines()]
@@ -291,7 +293,7 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
         if not reply and selection.passages:
             # When synthesis fails, select evidence directly. Keeping the source
             # line numbers avoids a second attempt to paraphrase technical details.
-            subset = recovery_fragments(question, fragments, selection)
+            subset = recovery_fragments(question, fragments, selection, reconsider_sources=review == "wrong_conditions")
             if subset:
                 lines = [{"fragment": i, "section": hit.get("section"), "lines": dict(enumerate(hit["text"].splitlines(), 1))}
                          for i, hit in enumerate(subset, 1)]
@@ -365,9 +367,12 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
     if support is not None:
         support.extend(exact_quotes)
     quoted_text = "\n\n".join(f"«{item['quote']}»" for item in evidence.values())
+    angle_reference = re.compile(r"вертикальн\w*|горизонтальн\w*|относительно\s+\w+|(?:до|после)\s+[ВН]МТ", re.I)
+    omitted_reference = (re.search(r"\d\s*[°º]", selection.answer)
+                         and angle_reference.search(quotes) and not angle_reference.search(selection.answer))
     if comparison:
         text = comparison + "\n\n" + quoted_text
-    elif re.search(r"\b(?:отличить|различить|различаются|отличаются|сравни(?:ть|те)?)\b", question, re.I):
+    elif omitted_reference or re.search(r"\b(?:отличить|различить|различаются|отличаются|сравни(?:ть|те)?)\b", question, re.I):
         # Keep both sides of the distinction, including their qualifiers.
         text = quoted_text
     else:

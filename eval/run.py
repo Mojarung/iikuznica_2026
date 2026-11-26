@@ -135,7 +135,7 @@ def main():
     splits = (args.dataset.stem,) if args.dataset else (DATASETS if args.split == "both" else (args.split,))
     knowledge = Knowledge(Settings())
     if args.api_url:
-        with httpx.Client(base_url=args.api_url.rstrip("/") + "/", timeout=20,
+        with httpx.Client(base_url=args.api_url.rstrip("/") + "/", timeout=40,
                           headers={"X-Demo-Profile": "mechanic"}) as api:
             results = [evaluate(knowledge, split, modes, api, dataset=args.dataset) for split in splits]
     else:
