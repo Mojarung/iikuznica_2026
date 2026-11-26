@@ -212,6 +212,20 @@ def test_unreviewed_pressure_at_wrong_conditions_is_never_an_answer():
     ) is None
 
 
+def test_reviewed_fact_is_bound_to_its_subject_and_engine():
+    from app.agent.evidence import make_reply
+
+    fact = {
+        "source_id": "rated-temp", "engine_scope": ["ЯМЗ-236М2"], "verified": True,
+        "answer_text": "Для работающего двигателя температура охлаждающей жидкости 75–100 °С.",
+        "topics": ["температур", "охлаждающ"],
+    }
+    reply = make_reply("ЯМЗ-236М2", [fact], "Какова температура охлаждающей жидкости?")
+    assert reply["evidence"] == [fact] and "75–100 °С" in reply["text"]
+    assert not make_reply("ЯМЗ-536", [fact], "Какова температура охлаждающей жидкости?")["evidence"]
+    assert not make_reply("ЯМЗ-236М2", [fact], "Какова температура масла?")["evidence"]
+
+
 def test_only_own_dialog_can_supply_subject_for_a_temperature_follow_up(pg):
     from pathlib import Path
 

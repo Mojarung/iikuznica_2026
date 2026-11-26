@@ -3,6 +3,8 @@ from unicodedata import normalize
 
 from pydantic import BaseModel, Field
 
+from app.knowledge.catalog import matches_reviewed_topic
+
 
 NO_EVIDENCE = (
     "В применимых руководствах не найдено достаточного основания для ответа. "
@@ -101,11 +103,13 @@ def make_reply(engine: str, candidates: list[dict], question: str, automatic=Fal
     valve_question = bool(VALVE.search(question) and CLEARANCE.search(question))
     verified = next((
         e for e in applicable if e.get("verified") and e.get("answer_text")
-        and e.get("fault_code") == "F01" and valve_question
+        and ((e.get("fault_code") == "F01" and valve_question)
+             or (not automatic and matches_reviewed_topic(e, question)))
     ), None)
     if verified:
         prefix = "Проверка для предполагаемого узла. " if automatic else ""
-        return {"kind": "evidence", "subject": VALVE_CLEARANCE,
+        subject = VALVE_CLEARANCE if verified.get("fault_code") == "F01" else f"reviewed:{verified['source_id']}"
+        return {"kind": "evidence", "subject": subject,
                 "text": prefix + verified["answer_text"], "evidence": [verified]}
     # An unreviewed excerpt can be opened as a source candidate. It does not establish a procedure or a limit.
     applicable = [e for e in applicable if not e.get("verified")]

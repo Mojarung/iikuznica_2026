@@ -1,4 +1,7 @@
+from typing import Literal
+
 from langchain_core.tools import tool
+from pydantic import BaseModel
 
 
 @tool
@@ -17,3 +20,7 @@ def prepare_ticket() -> None:
 
 
 TOOLS = (diagnose, search_manuals, prepare_ticket)
+
+
+class RouteChoice(BaseModel):
+    tool: Literal["search_manuals", "diagnose", "prepare_ticket"]

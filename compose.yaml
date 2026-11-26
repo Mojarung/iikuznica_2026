@@ -69,9 +69,8 @@ services:
   ollama:
     profiles: [local-model]
     image: ollama/ollama@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
-    gpus: all
     environment:
-      OLLAMA_NUM_PARALLEL: 5
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-2}
       OLLAMA_KEEP_ALIVE: 15m
     volumes: ["ollama:/root/.ollama"]
   mock-ml:
