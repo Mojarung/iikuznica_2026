@@ -47,6 +47,9 @@ def check_answer(client, row, selection, source_engine):
         )
     return {
         "text": answer, "pages": candidates, "scope_ok": applicable, "term_match": term_match,
+        "citations": [{key: item[key] for key in ("manual_id", "pdf_page", "source_sha256",
+                      "source_id", "engine_scope", "quote", "quoted_lines") if key in item}
+                      for item in evidence],
         "automatic_check": correct, "manual_review_required": True,
         "trace_id": response.headers.get("x-trace-id"),
         "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
@@ -63,8 +66,10 @@ def representatives():
     return selected
 
 
-def evaluate(knowledge, split, modes, api=None):
-    rows = list(read_rows(EVAL_DIR / DATASETS[split]))
+def evaluate(knowledge, split, modes, api=None, *, dataset=None):
+    rows = list(read_rows(dataset if dataset is not None else EVAL_DIR / DATASETS[split]))
+    if not rows:
+        raise ValueError("The evaluation dataset is empty")
     cases = []
     totals = {mode: 0 for mode in modes}
     timings = {mode: [] for mode in modes}
@@ -113,7 +118,9 @@ def evaluate(knowledge, split, modes, api=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Compare retrieval and audit Digital Mechanic responses")
-    parser.add_argument("--split", choices=(*DATASETS, "both"), default="open")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--split", choices=(*DATASETS, "both"), default="open")
+    selection.add_argument("--dataset", type=Path, help="Frozen questions in the same JSONL format as holdout")
     parser.add_argument("--mode", choices=("lexical", "hybrid", "both"), default="both")
     parser.add_argument("--api-url", default=os.getenv("EVAL_API_URL"))
     parser.add_argument("--output", type=Path)
@@ -125,14 +132,14 @@ def main():
         modes = ("lexical", "hybrid")
     else:
         modes = (args.mode,)
-    splits = DATASETS if args.split == "both" else (args.split,)
+    splits = (args.dataset.stem,) if args.dataset else (DATASETS if args.split == "both" else (args.split,))
     knowledge = Knowledge(Settings())
     if args.api_url:
         with httpx.Client(base_url=args.api_url.rstrip("/") + "/", timeout=20,
                           headers={"X-Demo-Profile": "mechanic"}) as api:
-            results = [evaluate(knowledge, split, modes, api) for split in splits]
+            results = [evaluate(knowledge, split, modes, api, dataset=args.dataset) for split in splits]
     else:
-        results = [evaluate(knowledge, split, modes) for split in splits]
+        results = [evaluate(knowledge, split, modes, dataset=args.dataset) for split in splits]
 
     report = json.dumps(results, ensure_ascii=False, indent=2)
     if args.output:
@@ -147,7 +154,12 @@ def main():
         for result in results:
             hit, total = result["retrieval"][modes[-1]]["top_5"]
             assessments.append(10 * hit >= 9 * total and result["incorrect_scope"] == 0)
-            if result["split"] == "holdout":
+            if args.dataset:
+                answers = result["answers"]
+                assessments.append(total > 0 and hit == total and answers is not None and all(
+                    passed == expected for passed, expected in (answers["complete"], answers["refused"])
+                ))
+            elif result["split"] == "holdout":
                 answers = result["answers"]
                 assessments.append(answers is not None and answers["complete"][0] >= 5
                                    and answers["refused"][0] == 4)

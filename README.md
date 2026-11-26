@@ -78,6 +78,14 @@ pnpm --dir web exec playwright test
 uv run --locked python -m eval.run --split both --mode both --api-url http://127.0.0.1:8080/api/ --check
 ```
 
+Для закрытой приёмки передайте замороженный JSONL в формате `eval/holdout.jsonl`. Команда сохраняет ответы и цитаты для сверки с оригинальным PDF.
+
+```powershell
+uv run --locked python -m eval.run --dataset frozen.jsonl --mode hybrid --api-url http://127.0.0.1:8080/api/ --check --output acceptance.json
+```
+
+На внешнем наборе автоматическая проверка требует попадания нужной страницы во всех положительных случаях и прохождения всех текстовых проверок. При ручной приёмке проверьте также применимость к узлу, условия для каждого числа, полноту ответа и причину каждого отказа.
+
 Нагрузочные профили описаны в [bench/README.md](bench/README.md). Архитектура и критерии приёмки приведены в [спецификации](docs/designs/digital-mechanic.md).
 
 ---
