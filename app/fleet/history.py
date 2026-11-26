@@ -1,6 +1,14 @@
 from datetime import datetime
 from itertools import takewhile
 
+from app.integrations.ml import diagnosis_conflict
+
+
+def present_check(check, profile):
+    if conflict := diagnosis_conflict(check, profile["engine_model"], profile.get("fuel")):
+        return check | {"model_conflict": conflict}
+    return check
+
 
 def overview(connection, fleet_id, vehicle_id=None):
     rows = connection.execute(
@@ -26,13 +34,16 @@ def overview(connection, fleet_id, vehicle_id=None):
     counts = dict(normal=0, attention=0, quarantine=0)
     for row in rows:
         profile = row["profile"]
-        measurements = row["measurements"] or []
+        measurements = [present_check(check, profile) for check in (row["measurements"] or [])]
         latest = measurements[0] if measurements else None
-        repeated = sum(1 for _ in takewhile(lambda s: s["status"] == "anomaly", measurements))
+        repeated = sum(1 for _ in takewhile(lambda s: s["status"] == "anomaly" and not s.get("model_conflict"),
+                                             measurements))
         if row["quarantine_reason"]:
             category, reason = "quarantine", row["quarantine_reason"]
         elif not latest or latest["status"] == "check_failed":
             category, reason = "attention", "Повторить запись"
+        elif latest.get("model_conflict"):
+            category, reason = "attention", "Ошибка модели · повторить проверку"
         elif latest["status"] == "anomaly":
             category, reason = "attention", latest["anomaly_title"] or "Нужна дефектовка"
         else:
@@ -69,7 +80,8 @@ def vehicle_history(connection, fleet_id, vehicle_id):
            FROM tickets WHERE fleet_id = %s AND vehicle_id = %s ORDER BY created_at DESC""",
         (fleet_id, vehicle_id),
     ).fetchall()
-    return {"vehicle": vehicle, "sessions": [row["fixture"] for row in sessions], "tickets": tickets}
+    return {"vehicle": vehicle, "sessions": [present_check(row["fixture"], vehicle) for row in sessions],
+            "tickets": tickets}
 
 
 def quarantine(connection, fleet_id, vehicle_id, reason, author):

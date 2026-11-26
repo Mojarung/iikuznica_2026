@@ -32,7 +32,8 @@ const draft = {
   vehicle_id: vehicle.vehicle_id, session_id: vehicle.latest.session_id, anomaly_type: "F01",
 };
 
-async function stubService(page: Page, sourceEvidence = evidence, diagnosisResult = diagnosis) {
+async function stubService(page: Page, sourceEvidence = evidence,
+                           diagnosisResult: typeof diagnosis & { model_conflict?: string } = diagnosis) {
   const diagnosisRequests: unknown[] = [];
   const confirmations: unknown[] = [];
   const patchRequests: unknown[] = [];
@@ -170,6 +171,19 @@ test("при низкой уверенности показывает порог
   await expect(page.getByText(/Минимальная уверенность для вывода — 0,50/)).toBeVisible();
   await expect(page.getByText(/⚠ Запись с помехами/)).toBeVisible();
   await expect(page.getByText(/Инженерная гипотеза/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Создать заявку" })).toHaveCount(0);
+});
+
+test("показывает ошибку модели вместо аномалии и скрывает создание заявки", async ({ page }) => {
+  await stubService(page, evidence, {
+    ...diagnosis, anomaly_type: "F08", anomaly_title: "Дизельная топливоподача",
+    model_conflict: "ЗМЗ-5234.10 · бензин. Сигнал F08 относится к дизелю. Повторите проверку.",
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
+  await expect(page.getByRole("heading", { name: "Ошибка модели", exact: true })).toBeVisible();
+  await expect(page.getByText(/5234\.10.*F08.*Повторите проверку/)).toBeVisible();
+  await expect(page.getByText(/Инженерная гипотеза|Обнаружена аномалия/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Создать заявку" })).toHaveCount(0);
 });
 
