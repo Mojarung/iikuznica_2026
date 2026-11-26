@@ -85,11 +85,12 @@ def prepare(
         row = connection.execute(
             """INSERT INTO tickets
                  (id, fleet_id, vehicle_id, session_id, anomaly_type, conclusion,
-                  urgency, operations, spare_parts, references_data)
-               SELECT %s, fleet_id, vehicle_id, session_id, %s, %s, %s, %s, %s, %s
+                  urgency, operations, spare_parts, references_data, verified_operations)
+               SELECT %s, fleet_id, vehicle_id, session_id, %s, %s, %s, %s, %s, %s, %s
                FROM vehicle_sessions WHERE fleet_id = %s AND vehicle_id = %s AND session_id = %s
                ON CONFLICT (fleet_id, vehicle_id, session_id) DO NOTHING RETURNING *""",
-            (uuid4(), anomaly_type, *fields, Jsonb(references), fleet_id, vehicle_id, session_id),
+            (uuid4(), anomaly_type, *fields, Jsonb(references), proposed_operations,
+             fleet_id, vehicle_id, session_id),
         ).fetchone()
         if row is None:
             row = _lock(connection, fleet_id, vehicle_id, session_id)
@@ -97,17 +98,18 @@ def prepare(
                 row = connection.execute(
                     """UPDATE tickets SET state = 'draft', version = version + 1, anomaly_type = %s,
                            conclusion = %s, urgency = %s, operations = %s, spare_parts = %s,
-                           references_data = %s, updated_at = now()
+                           references_data = %s, verified_operations = %s, updated_at = now()
                        WHERE id = %s RETURNING *""",
-                    (anomaly_type, *fields, Jsonb(references), row["id"]),
+                    (anomaly_type, *fields, Jsonb(references), proposed_operations, row["id"]),
                 ).fetchone()
             elif (references and row["state"] == "draft"
-                  and row["anomaly_type"] == anomaly_type and not row["references_data"]):
+                  and row["anomaly_type"] == anomaly_type and not row["verified_operations"]):
                 row = connection.execute(
-                    """UPDATE tickets SET references_data = %s, version = version + 1, updated_at = now(),
+                    """UPDATE tickets SET references_data = %s, verified_operations = %s,
+                           version = version + 1, updated_at = now(),
                            operations = COALESCE(NULLIF(operations, '[]'::jsonb), %s)
                        WHERE id = %s RETURNING *""",
-                    (Jsonb(references), proposed_operations, row["id"]),
+                    (Jsonb(references), proposed_operations, proposed_operations, row["id"]),
                 ).fetchone()
     return _public(row)
 
@@ -139,6 +141,10 @@ def confirm(connection: Connection, fleet_id: str, vehicle_id: str, session_id: 
             return _public(row)
         if not row["operations"] or not row["references_data"]:
             raise TicketError(422, "Для отправки нужны операции и применимые страницы руководства.")
+        if not set(row["operations"]).issubset(row["verified_operations"]):
+            raise TicketError(422, "Верните подтверждённые руководством операции или заново подготовьте черновик.")
+        if row["spare_parts"]:
+            raise TicketError(422, "Очистите список запчастей. Для этой заявки нет подтверждённого перечня.")
         row = connection.execute(
             """UPDATE tickets SET state = 'queued', confirmed_at = now(), updated_at = now()
                WHERE id = %s RETURNING *""",
