@@ -4,7 +4,7 @@ import re
 from decimal import Decimal
 from functools import lru_cache
 
-from app.agent.evidence import ENGINE, SHORT_ENGINE, TRAVEL, mentioned_engines
+from app.agent.evidence import ENGINE, POSITION_CLAUSE, POSITION_QUESTION, SHORT_ENGINE, TRAVEL, mentioned_engines
 from app.knowledge.catalog import MANUALS, applicable_engines, reviewed_passages
 from app.knowledge.retrieve import lexical_terms
 
@@ -28,11 +28,20 @@ UNIT = "|".join(f"(?:{unit.pattern})" for _, unit in DIMENSIONS)
 PREDICATE = re.compile(
     r"(?P<subject>[А-ЯЁ][а-яё\s-]{5,175}?)\s+"
     r"(?P<relation>не\s+долж\w*\s+превышать|не\s+превыша[ею]т|"
-    r"долж\w*\s+(?:быть|составлять|находиться)|составля(?:ет|ют)|рав(?:ен|на|но|ны))\s+"
+    r"долж\w*\s+(?:быть|составлять|находиться)|допуска(?:ется|ются)|составля(?:ет|ют)|рав(?:ен|на|но|ны))\s+"
     r"(?P<bound>не\s+(?:более|менее|выше|ниже)|(?:в\s+пределах|от))?\s*"
     rf"(?P<first>{NUMBER})(?:\s*(?P<op>[-–—…±]|\.\.\.|до)\s*(?P<last>{NUMBER}))?\s*"
     rf"(?P<unit>(?i:{UNIT}))"
     r"(?P<condition>\s+(?:при|после|перед|на)\s+[а-яёА-ЯЁ\s-]{3,75})?\."
+)
+NUMBERED_POSITION = re.compile(r"\b(?:позици\w*|поз\.)\s*(\d{1,3})\b", re.I)
+OPTION_BLOCK = re.compile(
+    r"^(?:\d+(?:\.\d+)*[.)]?\s+)?(?P<header>[А-ЯЁ][^.!?:;]{25,540}):\s*\n"
+    r"(?P<options>(?:[–•-][ \t]+для\s+[^;.!?]{5,160}(?:;\s*\n|\.\s*$)){2,8})", re.M | re.I,
+)
+OPTION_RANGE = re.compile(
+    r"[–•-][ \t]+для\s+(?P<part>[^–—\n;]{4,120})[–—]\s*от\s*"
+    rf"(?P<minimum>{NUMBER})\s+до\s+(?P<maximum>{NUMBER})\s+(?P<unit>{UNIT})[;.]", re.I,
 )
 FILLER = set(lexical_terms(
     "чему равен равно равна равны составляет составлять составляют быть сколько "
@@ -55,6 +64,7 @@ CONDITIONAL_PREFIX = re.compile(
 )
 EXCEPTION = re.compile(r"\s*(?:Кроме|Однако|Исключени|За\s+исключением|В\s+остальных)\b", re.I)
 REQUESTS_LIMIT = re.compile(r"\b(?:допустим|допуска|норматив|норм[аыеу]\b|предел)", re.I)
+INFLECTION_VARIANTS = {"крышек": "крышк", "фланец": "фланц"}
 
 
 @lru_cache(maxsize=None)
@@ -81,7 +91,7 @@ def _terms(text):
     text = re.sub(r"\bколенвал(?:а|у|ом|е|ов|ы)?\b", "коленчатый вал", text, flags=re.I)
     text = re.sub(r"\bраспредвал(?:а|у|ом|е|ов|ы)?\b", "распределительный вал", text, flags=re.I)
     text = re.sub(r"\bмежосев\w*\b", "между осями", text, flags=re.I)
-    return set(lexical_terms(text)) - FILLER
+    return {INFLECTION_VARIANTS.get(term, term) for term in lexical_terms(text)} - FILLER
 
 
 def _is_start(before):
@@ -136,6 +146,36 @@ def _statements(hit, engine, query_terms, dimension, wants_limit):
         yield hit | {"quote": match[0], "quoted_lines": [first_line, last_line]}
 
 
+def _option_statements(hit, engine, question, dimension, position):
+    parameter, unit = dimension
+    query_terms = _terms(question)
+    for block in OPTION_BLOCK.finditer(hit["text"]):
+        header = block["header"]
+        if not parameter.search(header) or (POSITION_QUESTION.search(question) and not POSITION_CLAUSE.search(header)):
+            continue
+        if _terms(" ".join(CONTEXT.findall(question))) != _terms(" ".join(CONTEXT.findall(header))):
+            continue
+        if engine not in applicable_engines(MANUALS[hit["manual_id"]], block[0], hit["pdf_page"]):
+            continue
+        choices = list(OPTION_RANGE.finditer(block["options"]))
+        if len(choices) != len(re.findall(r"^[–•-][ \t]+для", block["options"], re.M | re.I)):
+            continue
+        for option in choices:
+            parts = re.split(r"\s+и\s+", option["part"], flags=re.I)
+            mentioned = next((part for part in parts if position in re.findall(r"\b\d+\b", part)), "")
+            name = _terms(re.sub(r"\d+", "", mentioned))
+            if not name or not name <= query_terms or not unit.fullmatch(option["unit"]):
+                continue
+            minimum, maximum = (Decimal(option[key].replace(",", ".").replace("−", "-"))
+                                for key in ("minimum", "maximum"))
+            if minimum > maximum:
+                continue
+            quote = block[0].rstrip()
+            first_line = hit["text"].count("\n", 0, block.start()) + 1
+            evidence = hit | {"quote": quote, "quoted_lines": [first_line, first_line + quote.count("\n")]}
+            yield f"«{' '.join(header.split())}:»\n\n«{' '.join(option[0].split())}»", evidence
+
+
 def extract_norm_reply(engine, question, candidates):
     """Return one unambiguous verbatim claim, retaining the text-layer provenance."""
     if TRAVEL.search(question) or mentioned_engines(question) - {engine}:
@@ -147,10 +187,20 @@ def extract_norm_reply(engine, question, candidates):
     query_terms = _terms(question)
     wants_limit = bool(REQUESTS_LIMIT.search(question))
     claims = {}
+    positions = set(NUMBERED_POSITION.findall(question))
+    options = {}
     for hit in candidates:
         if _applicable(hit, engine):
             for source in _statements(hit, engine, query_terms, dimensions[0], wants_limit):
                 claims.setdefault(" ".join(source["quote"].split()).casefold(), source)
+            if wants_limit and len(positions) == 1:
+                for text, source in _option_statements(hit, engine, question, dimensions[0], next(iter(positions))):
+                    options.setdefault(" ".join(text.split()).casefold(), (text, source))
+    if options:
+        if claims or len(options) != 1:
+            return None
+        text, source = next(iter(options.values()))
+        return {"kind": "evidence", "subject": "extracted_norm", "text": text, "evidence": [source]}
     if len(claims) != 1:
         return None
     source = next(iter(claims.values()))

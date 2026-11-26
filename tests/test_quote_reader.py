@@ -1,4 +1,59 @@
-from app.agent.quote_reader import Selection, render_selection
+from app.agent.quote_reader import (
+    GroundedAnswer, Selection, compare_measured_difference, ground_answer, render_selection, source_excerpt,
+)
+
+
+def test_measured_difference_cannot_invert_the_manual_limit():
+    quote = "Разница в длине двух деталей допускается не более 2 мм."
+    question = "Разница длин получилась 3 мм. Можно ли установить?"
+    assert "превышает" in compare_measured_difference(question, quote)
+    assert compare_measured_difference(question.replace("мм", "см"), quote) is None
+    assert compare_measured_difference(question.replace("3 мм", "2 мм"), quote) is None
+
+
+def test_comparison_preserves_both_parts_of_a_verified_distinction():
+    engine = "ЯМЗ-536"
+    quote = "У верхней втулки метка круглая, у нижней втулки метка квадратная."
+    selection = GroundedAnswer.model_validate({
+        "answer": "У верхней втулки круглая метка.", "passages": [{"fragment": 1, "quote": quote}],
+    })
+    reply = ground_answer(engine, "Как отличить верхнюю втулку от нижней?", [
+        {"source_id": "id", "engine_scope": [engine], "text": quote},
+    ], selection)
+    assert quote in reply["text"]
+
+
+def test_angle_keeps_its_reference_axis_in_the_answer():
+    engine = "ЯМЗ-536"
+    quote = "При полном открытии указатель наклонён на 12° к вертикальной оси."
+    selection = GroundedAnswer.model_validate({
+        "answer": "Открыть на угол 12°.", "passages": [{"fragment": 1, "quote": quote}],
+    })
+    reply = ground_answer(engine, "Какое положение соответствует полному открытию?", [
+        {"source_id": "id", "engine_scope": [engine], "text": quote},
+    ], selection)
+    assert quote in reply["text"]
+
+
+def test_quote_with_copy_error_returns_actual_source_with_qualifiers():
+    original = "При осмотре исправную деталь разрешается установить на место только после очистки."
+    copied = original.replace("исправную", "новую")
+    assert source_excerpt(original, copied) == original
+    assert source_excerpt(original, "Проверить пробег автомобиля после ремонта.") is None
+
+
+def test_reader_rejects_new_numeric_claim_and_preserves_original_decimal():
+    engine = "ЯМЗ-536"
+    quote = "Проверять усилие при нагрузке 5,0 Н."
+    fragments = [{"source_id": "id", "engine_scope": [engine], "text": quote}]
+    for number, accepted in [("5", True), ("6", False)]:
+        selection = GroundedAnswer.model_validate({
+            "answer": f"При нагрузке {number} Н.", "passages": [{"fragment": 1, "quote": quote}],
+        })
+        reply = ground_answer(engine, "При какой нагрузке проверять?", fragments, selection)
+        assert bool(reply) == accepted
+        if accepted:
+            assert reply["evidence"][0]["quote"] == quote
 
 
 def test_reader_renders_exact_lines_from_two_sources():
@@ -21,3 +76,73 @@ def test_reader_rejects_invalid_lines_and_wrong_model():
     for last in (1, 2):
         selection = Selection.model_validate({"citations": [{"fragment": 1, "first": 1, "last": last}]})
         assert render_selection(engine, "Какой предел?", [fragment], selection) is None
+
+
+def test_material_standard_cannot_transfer_between_two_operations():
+    from app.agent.quote_reader import standards_match_operation
+
+    first = "Очистить посадочную поверхность кольца растворителем по ГОСТ 1234-56."
+    second = "Болты крепления корпуса промыть нейтральной жидкостью."
+    question = "Чем промыть болты крепления корпуса?"
+    assert not standards_match_operation("Болты корпуса промыть по ГОСТ 1234-56.", question, [first, second])
+    assert standards_match_operation("Нейтральной жидкостью.", question, [first, second])
+    assert standards_match_operation("Жидкостью по ГОСТ 1234-56.", question,
+                                     [second.replace("жидкостью", "жидкостью по ГОСТ 1234-56")])
+
+
+def test_unselected_text_between_quotes_cannot_license_answer_values():
+    engine = "ЯМЗ-536"
+    first = "Для проверки подготовьте мерный инструмент."
+    last = "Остаток материала нанесите равномерно."
+    body = first + "\nДля другой операции давление 7 бар.\n" + last
+    fragments = [{"source_id": "id", "engine_scope": [engine], "text": body}]
+    selection = GroundedAnswer.model_validate({"answer": "При проверке давление 7 бар.", "passages": [
+        {"fragment": 1, "quote": first}, {"fragment": 1, "quote": last},
+    ]})
+    assert ground_answer(engine, "Что сказано о проверке?", fragments, selection) is None
+
+
+def test_number_of_fasteners_does_not_determine_number_of_wrenches():
+    engine = "ЯМЗ-536"
+    quote = "Ключами S=10 отвернуть два болта с гайками."
+    selection = GroundedAnswer.model_validate({"answer": "Использовать два ключа S=10.",
+                                                "passages": [{"fragment": 1, "quote": quote}]})
+    fragments = [{"source_id": "id", "engine_scope": [engine], "text": quote}]
+    assert ground_answer(engine, "Какие инструменты требуются?", fragments, selection) is None
+    selection.answer = "Использовать ключи S=10."
+    assert ground_answer(engine, "Какие инструменты требуются?", fragments, selection)
+
+
+def test_standard_for_one_surface_does_not_extend_to_second_surface():
+    from app.agent.quote_reader import standards_match_operation
+
+    quotes = ["Обработать внутреннюю поверхность кольца составом по ГОСТ 1234-56.",
+              "Наружную сторону крышки протереть составом."]
+    question = "Чем обработать внутреннюю поверхность кольца и наружную сторону крышки?"
+    assert not standards_match_operation("Используют состав по ГОСТ 1234-56, наружную сторону крышки "
+                                         "тоже протирают этим же составом.", question, quotes)
+    assert standards_match_operation("Внутреннюю поверхность кольца обработать составом по ГОСТ 1234-56. "
+                                     "Наружную сторону крышки протереть составом.", question, quotes)
+
+
+def test_module_imprint_cannot_become_part_of_repair_instructions():
+    from app.agent.quote_reader import instruction_window
+
+    body = "Нанести защитное покрытие.\nДать поверхности высохнуть."
+    imprint = "\nДействительно: Все 777-21-400\nСтраница 9\nРуководство по ремонту\nдвигателей ТЕСТ-777, ТЕСТ-7771,"
+    hit = {"source_id": "x", "text": body + imprint}
+    assert instruction_window(hit) == {"source_id": "x", "text": body}
+    assert hit["text"] == body + imprint
+    for text in (body + imprint.replace("Все", "Только исполнение"), body + imprint + "\nДалее установить деталь."):
+        assert instruction_window({"text": text})["text"] == text
+
+
+def test_recovery_retains_secondary_page_after_rejecting_one_incorrect_claim():
+    from app.agent.quote_reader import recovery_fragments
+
+    many = [{"text": "Проверить крышку узла и крепление винта."} for _ in range(6)]
+    required = {"text": "Осмотреть уплотнение и заменить."}
+    selection = GroundedAnswer.model_validate({"answer": "…", "passages": [
+        {"fragment": 1, "quote": many[0]["text"]}, {"fragment": 7, "quote": required["text"]}]})
+    assert recovery_fragments("Как проверить крышку узла и крепление винта?", [*many, required],
+                              selection, reconsider_sources=True)[:2] == [many[0], required]

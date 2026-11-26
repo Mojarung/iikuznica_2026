@@ -1,3 +1,4 @@
+import httpx
 import logging
 import json
 import re
@@ -9,15 +10,19 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 
 from app.agent.evidence import (
-    NO_EVIDENCE, POSITION_CLAUSE, POSITION_QUESTION, TEMPERATURE_FOLLOW_UP, TRAVEL, VALVE_CLEARANCE,
+    NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
     VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
-    combine_answers, make_reply, make_verdict, mentioned_engines, question_parts, ranked_excerpts,
+    combine_answers, make_reply, make_verdict, mentioned_engines, question_parts, ranked_excerpts, reviewed_clause,
 )
+from app.agent.limitations import limitation_for
+from app.agent.quote_reader import read_quotes, reader_fragments
+from app.agent.refusal_reason import explain_external_fact, refers_to_instance, refusal_reason
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
 from app.knowledge.norms import TechnicalNorm
 from app.knowledge.extract_norm import extract_norm_reply
 from app.knowledge.procedure import procedure_reply
+from app.knowledge.retrieve import descriptive_table_answer
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
 TICKET_REQUEST = re.compile(
@@ -98,21 +103,13 @@ class Agent:
                         f"{', '.join(conflicting)}. Не могу подтвердить норму для другого двигателя "
                         "в этом диалоге. Выберите соответствующую машину.",
             }}
-        if TRAVEL.search(question):
-            return {
-                "tool": "refuse",
-                "reply": {
-                    "kind": "evidence", "evidence": [],
-                    "text": "Данных для решения о перегоне недостаточно. "
-                            "Передайте решение ответственному механику и запланируйте дефектовку.",
-                },
-            }
-        if (re.search(r"момент|затяж", question, re.I)
-                and re.search(r"не(?:известн|опознанн|указанн)\w*\s+(?:гайк|болт|креп[её]ж|винт)", question, re.I)):
-            return {"tool": "refuse", "reply": {
-                "kind": "evidence", "evidence": [],
-                "text": "Уточните узел и обозначение крепежа. Без них нельзя определить момент затяжки.",
-            }}
+        limitation = limitation_for(question)
+        if not limitation:
+            limitation = refusal_reason(question, work_only=True)
+        elif limitation.startswith(("Одного признака", "Диаметра и шага", "Данных о модели двигателя")):
+            limitation = refusal_reason(question) or limitation
+        if limitation:
+            return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [], "text": limitation}}
         if TEMPERATURE_FOLLOW_UP.fullmatch(question):
             if state.get("previous_subject") == VALVE_CLEARANCE:
                 return {"tool": "search_manuals", "search_question": f"{VALVE_QUERY}. {question}"}
@@ -203,7 +200,6 @@ class Agent:
         log.info("search_complete trace_id=%s seconds=%.4f hits=%d", state.get("trace_id"),
                  perf_counter() - start, len(candidates))
         reply = make_reply(state["engine"], candidates, question, automatic)
-        compound = None
         parts = question_parts(question) if not automatic else []
         if not automatic and (parts or not reply.get("subject")) and hasattr(self.knowledge, "page_passages"):
             try:
@@ -212,23 +208,48 @@ class Agent:
             except Exception as exc:
                 log.warning("page_expansion_unavailable trace_id=%s error=%s", state.get("trace_id"),
                             type(exc).__name__)
-        if parts:
-            compound = self.answer_parts(state, parts, candidates, question, reply)
-        if compound:
+        part_replies = self.answer_parts(state, parts, candidates, question, reply) if parts else []
+        compound = combine_answers(part_replies)
+        record_checked = False
+        if compound and all(part_replies):
             reply = compound
-        elif not automatic and not reply.get("subject"):
-            excerpt = (extract_norm_reply(state["engine"], question, candidates)
-                       or procedure_reply(state["engine"], question, candidates)
-                       or self.pick_excerpt(state, question, candidates))
-            if excerpt:
-                reply = excerpt
-        if not automatic and diagnosis.get("status") in {"normal", "check_failed"} and reply["text"] != NO_EVIDENCE:
+        elif not automatic and (parts or not reply.get("subject")):
+            excerpt = (descriptive_table_answer(state["engine"], question, candidates)
+                       or extract_norm_reply(state["engine"], question, candidates)
+                       or procedure_reply(state["engine"], question, candidates))
+            if not excerpt and not compound and refers_to_instance(question):
+                record_checked = True
+                reason = refusal_reason(question) or self.case_record_reason(question, 8, state.get("trace_id"))
+                if reason:
+                    return {"reply": {"kind": "evidence", "text": reason, "evidence": []}}
+            excerpt = excerpt or self.pick_excerpt(state, question, candidates)
+            reply = excerpt or compound or reply
+        if not automatic and reply["text"].startswith(NO_EVIDENCE):
+            # A related manual page cannot establish an instance-specific fact.
+            reason = refusal_reason(state["question"])
+            remaining = min(4.0, 24.0 - (perf_counter() - start))
+            if not reason and not record_checked and remaining >= 1:
+                reason = self.case_record_reason(state["question"], remaining, state.get("trace_id"))
+            return {"reply": {"kind": "evidence", "text": reason or NO_EVIDENCE, "evidence": []}}
+        if not automatic and diagnosis.get("status") in {"normal", "check_failed"}:
             reply["text"] = "Справка по руководству. " + reply["text"]
         return {"reply": reply}
 
-    def answer_parts(self, state, parts, initial, question, full_reply):
-        from app.knowledge.retrieve import lexical_terms
+    def case_record_reason(self, question, timeout, trace):
+        if not self.settings.reader_model or not self.model_slots.acquire(blocking=False):
+            return None
+        try:
+            return explain_external_fact(
+                self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
+                self.settings.reader_model, question, timeout,
+            )
+        except (ValueError, KeyError, httpx.HTTPError) as exc:
+            log.info("missing_record_unavailable trace_id=%s error=%s", trace, type(exc).__name__)
+            return None
+        finally:
+            self.model_slots.release()
 
+    def answer_parts(self, state, parts, initial, question, full_reply):
         replies = []
         for part in parts:
             try:
@@ -254,16 +275,14 @@ class Agent:
                 if (re.fullmatch(r"при какой температуре(?: должно быть)?(?: по руководству)?", part, re.I)
                         and re.search(r"°\s*[CС]", condition)):
                     answer = full_reply
-                elif (POSITION_QUESTION.search(part) and re.search(r"\b(?:он|она|оно|они|его|е[её]|их)\b", part, re.I)
-                      and POSITION_CLAUSE.search(source.get("answer_text", ""))
-                      and set(lexical_terms(part)) & set(lexical_terms(source["answer_text"]))):
-                    answer = full_reply
                 elif (re.fullmatch(r"что (?:делать|сделать)(?: дальше| с (?:ним|ней|так\w+ \w+))?", part, re.I)
                       and "превышают верхний предел" in full_reply["text"]
                       and re.search(r"при превышении предела", source.get("answer_text", ""), re.I)):
                     answer = full_reply
-            replies.append(answer)
-        return combine_answers(replies)
+                else:
+                    answer = reviewed_clause(full_reply, part)
+            replies.append(answer if answer and answer.get("evidence") else None)
+        return replies
 
     def pick_excerpt(self, state: Turn, question: str, candidates: list[dict]) -> dict | None:
         start = perf_counter()
@@ -274,14 +293,35 @@ class Agent:
         ranked, position = ranked_excerpts(state["engine"], question, choices)
         trace = state.get("trace_id")
         log.info("excerpt_ranked trace_id=%s candidates=%d seconds=%.4f", trace, len(ranked), perf_counter() - start)
-        if not ranked:
-            return None
-        score, _, best = ranked[0]
-        if (position and score[0] and score[1] >= 3 and score[2]
-                and (len(ranked) == 1 or score[:2] > ranked[1][0][:2])):
-            log.info("excerpt_selected trace_id=%s method=position", trace)
-            return best
-        if not self.citation_picker or not self.model_slots.acquire(blocking=False):
+        if ranked and position:
+            score, _, best = ranked[0]
+            if (score[0] and score[1] >= 3 and score[2]
+                    and (len(ranked) == 1 or score[:2] > ranked[1][0][:2])):
+                log.info("excerpt_selected trace_id=%s method=position", trace)
+                return best
+        if self.settings.reader_model:
+            if not self.model_slots.acquire(blocking=False):
+                return None
+            try:
+                if hasattr(self.knowledge, "reader_passages"):
+                    candidates = self.knowledge.reader_passages(state["fleet_id"], state["engine"], candidates[:5], question)
+                fragments = reader_fragments(state["engine"], candidates)
+                if not fragments:
+                    return None
+                reply, details = read_quotes(
+                    self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
+                    self.settings.reader_model, state["engine"], question, fragments, verify=True, timeout=20,
+                )
+                log.info("manual_reader trace_id=%s elapsed_ms=%s accepted=%s", state.get("trace_id"),
+                         details["elapsed_ms"], bool(reply))
+                return reply
+            except (ValueError, KeyError, httpx.HTTPError) as exc:
+                log.warning("manual_reader_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
+                return None
+            finally:
+                self.model_slots.release()
+
+        if not ranked or not self.citation_picker or not self.model_slots.acquire(blocking=False):
             return None
         try:
             fragments = [

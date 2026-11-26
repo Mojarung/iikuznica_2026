@@ -19,3 +19,5 @@ class Settings:
     llm_base_url: str | None = field(default_factory=lambda: os.getenv("LLM_BASE_URL") or None)
     llm_api_key: str | None = field(default_factory=lambda: os.getenv("LLM_API_KEY") or None, repr=False)
     llm_model: str | None = field(default_factory=lambda: os.getenv("LLM_MODEL") or None)
+    reader_model: str | None = field(default_factory=lambda: os.getenv("READER_MODEL") or None)
+    reader_base_url: str | None = field(default_factory=lambda: os.getenv("READER_BASE_URL") or None)
