@@ -50,6 +50,8 @@ ENGINE_SPACING = re.compile(r"\b(ямз|змз)\s*[–—−-]?\s*(?=\d)", re.I)
 SHARED_SCOPE = re.compile(r"\b(?:для\s+обоих\s+двигателей|обеих\s+модификаций|общие\s+для)\b", re.I)
 YAMZ_238 = re.compile(r"\bямз-238[а-я\d]*\b", re.I)
 ZMZ_SHARED_PAGES = frozenset({24, 26})
+EXCLUSION = r"не\s+(?:устанавлива\w*|применя\w*|использу\w*|предусмотр\w*|комплекту\w*)"
+ENGINE_CONTEXT = r"(?:двигател\w*\s+|модификаци\w*\s+)?"
 
 # These passages were checked against the physical page images.
 VISUALLY_VERIFIED = {
@@ -192,16 +194,31 @@ def normalize_engines(text: str) -> str:
 
 def applicable_engines(manual: Manual, text: str, page: int | None = None) -> list[str]:
     normalized = normalize_engines(text)
-    mentioned = [engine for engine in manual.engines if engine.casefold() in normalized]
+    positive, excluded = set(), set()
+    for clause in re.split(r"(?<=[.!?;])\s+", normalized):
+        found = [engine for engine in manual.engines if engine.casefold() in clause]
+        for engine in found:
+            name = re.escape(engine.casefold())
+            before = re.search(rf"\b{EXCLUSION}\s+(?:на|для|в)\s+{ENGINE_CONTEXT}{name}", clause)
+            after = len(found) == 1 and re.search(
+                rf"\b(?:на|для|в)\s+{ENGINE_CONTEXT}{name}\s+(?:[а-яё]+\s+){{0,4}}{EXCLUSION}\b",
+                clause,
+            )
+            (excluded if before or after else positive).add(engine)
     if len(manual.engines) == 1:
-        if manual.engines[0] == "ЯМЗ-236М2" and YAMZ_238.search(normalized) and not mentioned:
+        if excluded or (manual.engines[0] == "ЯМЗ-236М2" and YAMZ_238.search(normalized) and not positive):
             return []
         return list(manual.engines)
+    if positive & excluded:
+        return []
+    if excluded:
+        return [engine for engine in manual.engines if engine not in excluded
+                and (not positive or engine in positive)]
     if SHARED_SCOPE.search(normalized):
         return list(manual.engines)
-    if not mentioned and page in ZMZ_SHARED_PAGES:
+    if not positive and page in ZMZ_SHARED_PAGES:
         return list(manual.engines)
-    if not mentioned and page == 25 and "датчик давления и температуры" not in normalized:
+    if not positive and page == 25 and "датчик давления и температуры" not in normalized:
         # The page contains a scoped sensor row amid the shared technical table.
         return list(manual.engines)
-    return mentioned if len(mentioned) == 1 else []
+    return list(positive) if len(positive) == 1 else []

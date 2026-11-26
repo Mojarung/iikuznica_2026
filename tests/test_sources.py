@@ -64,6 +64,8 @@ def test_verified_clearance_pages_preserve_numbers_and_coordinates(manual_id, pa
 @pytest.mark.parametrize(("page", "phrase", "scope"), [
     (26, "неэтилированный бензин", ["ЗМЗ-40904.10", "ЗМЗ-40905.10"]),
     (42, "ранних лет выпуска", ["ЗМЗ-40904.10"]),
+    (80, "размещен на ресивере системы впуска", ["ЗМЗ-40905.10"]),
+    (82, "датчик располагается на входе впускного тракта", ["ЗМЗ-40904.10"]),
 ])
 def test_shared_zmz_sections_preserve_their_real_applicability(page, phrase, scope):
     from app.knowledge.catalog import MANUALS
@@ -75,4 +77,23 @@ def test_shared_zmz_sections_preserve_their_real_applicability(page, phrase, sco
         pytest.skip("requires customer-provided manuals")
     with PdfDocument(path) as document, closing(document[page - 1]) as pdf_page:
         hits, _ = page_fragments(manual, pdf_page, page, "test")
-    assert any(phrase in compact(hit["text"]).casefold() and hit["engine_scope"] == scope for hit in hits)
+    matching = [hit for hit in hits if phrase in compact(hit["text"]).casefold()]
+    assert matching and all(hit["engine_scope"] == scope for hit in matching)
+
+
+def test_model_in_an_exclusion_is_not_an_affirmative_scope():
+    from app.knowledge.catalog import MANUALS, applicable_engines
+
+    manual = MANUALS["zmz-4090-re-rk"]
+    assert applicable_engines(
+        manual, "Комбинированный датчик на ресивере. На двигателях ЗМЗ-40904.10 датчик\nне устанавливается."
+    ) == ["ЗМЗ-40905.10"]
+    assert applicable_engines(
+        manual, "Элемент не применяется на ЗМЗ-40905.10."
+    ) == ["ЗМЗ-40904.10"]
+    assert applicable_engines(
+        manual, "На ЗМЗ-40904.10 датчик не устанавливается. На ЗМЗ-40905.10 датчик не устанавливается."
+    ) == []
+    assert applicable_engines(
+        manual, "Для двигателя ЗМЗ-40904.10 не следует отворачивать заглушку."
+    ) == ["ЗМЗ-40904.10"]
