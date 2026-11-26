@@ -115,6 +115,8 @@ test("на телефоне открывает основание и возвр�
   await question.fill("Как проверить зазор?");
   await question.press("Enter");
   const source = page.getByRole("button", { name: /236-3902150-Б РЭ.*31/ });
+  await source.scrollIntoViewIfNeeded();
+  await expect(source.locator(".source-preview img")).toHaveAttribute("src", /^blob:/);
   await source.click();
   await expect(page.getByRole("heading", { name: "236-3902150-Б РЭ" })).toBeVisible();
   await expect(page.getByRole("img", { name: /страница 31/i })).toBeVisible();
@@ -171,6 +173,7 @@ test("непроверенный фрагмент явно обозначен в
   await question.press("Enter");
   const candidate = page.getByRole("button", { name: /Фрагмент для сверки.*PDF 31/ });
   await expect(candidate).toBeVisible();
+  await expect(candidate.locator(".source-preview")).toHaveCount(0);
   await candidate.click();
   await expect(page.getByRole("heading", { name: "Фрагмент для сверки" })).toBeVisible();
 });

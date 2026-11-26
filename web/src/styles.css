@@ -326,3 +326,46 @@ select { text-overflow: ellipsis; }
   .fleet-count > span:last-child { font-size: .75rem; }
   .source-viewer { padding: 10px; }
 }
+
+/* Automotive workspace: dark equipment header and a light reading surface. */
+:root {
+  --brand: #172333;
+  --accent: #1757a1;
+  --accent-hover: #103f78;
+  --line: #cfd7df;
+  --radius: 10px;
+  --text: #172333;
+  --muted: #495d70;
+  color: var(--text);
+  background: #eff2f5;
+}
+.masthead { border-bottom-color: #438dda; }
+.brand-mark { background: #9bcaff; }
+.workspace-nav button[aria-current] { background: #32465e; }
+.diagnostic-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 16px 32px; padding: clamp(18px, 3vw, 36px); border-radius: var(--radius);
+  color: white; background: var(--brand); }
+.diagnostic-heading h1 { max-width: 18ch; }
+.diagnostic-heading p, .diagnostic-heading p strong { color: #dce8f4; }
+.vehicle-photo { margin: 0; width: min(100%, 268px); }
+.vehicle-photo img { width: 100%; height: 136px; object-fit: contain; display: block; background: #101923; }
+.vehicle-photo figcaption { margin-top: 4px; font-size: .75rem; color: #d5e1ee; }
+.vehicle-photo a { color: inherit; }
+.history-panel .vehicle-photo { margin-block: 12px; }
+.history-panel .vehicle-photo figcaption { color: var(--muted); }
+.source-card { grid-template-columns: auto minmax(0,1fr); align-items: start; column-gap: 12px; }
+.source-preview { grid-row: span 3; align-self: stretch; width: 64px; min-height: 80px; }
+.source-preview img { display: block; width: 100%; height: 88px; object-fit: contain; background: white; }
+.source-preview.manual-figure { grid-column: 1/-1; grid-row: auto; width: min(100%, 460px); min-height: 0;
+  aspect-ratio: 1.5; overflow: hidden; background: white; }
+.manual-figure img { width: 100%; height: auto;  }
+.source-card:has(.manual-figure) { grid-template-columns: minmax(0,1fr); }
+.source-card:not(:has(.source-preview)) { grid-template-columns: minmax(0,1fr); }
+@media (max-width: 580px) {
+  .diagnostic-heading { gap: 10px; }
+  .vehicle-photo { width: 100%; }
+  .vehicle-photo img { height: 110px; }
+}
+@media (pointer: coarse) {
+  .vehicle-photo a { display: inline-flex; align-items: center; min-height: 44px; }
+}
