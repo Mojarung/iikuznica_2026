@@ -12,16 +12,21 @@ from langgraph.graph import END, START, StateGraph
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
     VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
-    combine_answers, make_reply, make_verdict, mentioned_engines, question_parts, ranked_excerpts, reviewed_clause,
+    combine_answers, conditional_catalogue_reply, make_reply, make_verdict, mentioned_engines, question_parts,
+    ranked_excerpts, reviewed_clause,
     unusable_diagnosis_reason,
 )
 from app.agent.limitations import limitation_for
 from app.agent.quote_reader import read_quotes, reader_fragments
-from app.agent.refusal_reason import explain_external_fact, hot_adjustment_refusal, missing_manual_requirement, refusal_reason
+from app.agent.refusal_reason import explain_missing_evidence, hot_adjustment_refusal, missing_manual_requirement, refusal_reason
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
+from app.knowledge.catalog import MANUALS, catalogue_scope_question
 from app.knowledge.norms import TechnicalNorm
-from app.knowledge.extract_norm import extract_norm_reply
+from app.knowledge.extract_norm import (
+    extract_fuel_rail_catalogue_reply, extract_norm_reply, extract_positioned_parts_reply, extract_pump_delivery_reply,
+    extract_spring_dimensions_reply, extract_starter_specs_reply, positioned_parts_request,
+)
 from app.knowledge.procedure import procedure_reply
 from app.knowledge.retrieve import descriptive_table_answer
 
@@ -98,7 +103,9 @@ class Agent:
             return {"tool": fixed[state["intent"]]}
         question = state["question"].strip()
         conflicting = sorted(mentioned_engines(question) - {state["engine"]})
-        if conflicting:
+        if conflicting and not (catalogue_scope_question(question) and any(
+            set(conflicting) | {state["engine"]} <= set(manual.engines) for manual in MANUALS.values()
+        )):
             return {"tool": "refuse", "reply": {
                 "kind": "evidence", "evidence": [],
                 "text": f"Выбран двигатель {state['engine']}, в вопросе указан "
@@ -202,21 +209,33 @@ class Agent:
                  perf_counter() - start, len(candidates))
         if not automatic and (cold := hot_adjustment_refusal(question)):
             return {"reply": {"kind": "evidence", "text": cold, "evidence": []}}
+        if not automatic and (catalogue := conditional_catalogue_reply(state["engine"], question, candidates)):
+            return {"reply": catalogue}
         reply = make_reply(state["engine"], candidates, question, automatic)
         parts = question_parts(question) if not automatic else []
-        if not automatic and (parts or not reply.get("subject")) and hasattr(self.knowledge, "page_passages"):
+        part_table = positioned_parts_request(question) if not automatic else None
+        if not automatic and (part_table or parts or not reply.get("subject")) and hasattr(self.knowledge, "page_passages"):
             try:
                 extra = self.knowledge.page_passages(state["fleet_id"], state["engine"], candidates)
                 candidates = list({hit["source_id"]: hit for hit in [*candidates, *extra]}.values())
             except Exception as exc:
                 log.warning("page_expansion_unavailable trace_id=%s error=%s", state.get("trace_id"),
                             type(exc).__name__)
+        if part_table:
+            table_reply = extract_positioned_parts_reply(state["engine"], question, candidates, part_table)
+            return {"reply": table_reply or {"kind": "evidence", "evidence": [], "text": (
+                "Не удалось подтвердить одновременно позиции, номера деталей и количества для этой операции. "
+                "Нужна таблица запасных частей в ремонтной карте указанной операции и модификации.")}}
         part_replies = self.answer_parts(state, parts, candidates, question, reply) if parts else []
         compound = combine_answers(part_replies)
         if compound and all(part_replies):
             reply = compound
         elif not automatic and (parts or not reply.get("subject")):
             excerpt = (descriptive_table_answer(state["engine"], question, candidates)
+                       or extract_spring_dimensions_reply(state["engine"], question, candidates)
+                       or extract_pump_delivery_reply(state["engine"], question, candidates)
+                       or extract_starter_specs_reply(state["engine"], question, candidates)
+                       or extract_fuel_rail_catalogue_reply(state["engine"], question, candidates)
                        or extract_norm_reply(state["engine"], question, candidates)
                        or procedure_reply(state["engine"], question, candidates)
                        or self.pick_excerpt(state, question, candidates))
@@ -226,17 +245,17 @@ class Agent:
             reason = refusal_reason(state["question"]) or missing_manual_requirement(question)
             remaining = min(5.0, 25.0 - (perf_counter() - start))
             if not reason and remaining >= 1:
-                reason = self.case_record_reason(state["question"], remaining, state.get("trace_id"))
+                reason = self.explain_missing_evidence(state["question"], remaining, state.get("trace_id"))
             return {"reply": {"kind": "evidence", "text": reason or NO_EVIDENCE, "evidence": []}}
         if not automatic and diagnosis.get("status") in {"normal", "check_failed"}:
             reply["text"] = "Справка по руководству. " + reply["text"]
         return {"reply": reply}
 
-    def case_record_reason(self, question, timeout, trace):
+    def explain_missing_evidence(self, question, timeout, trace):
         if not self.settings.reader_model or not self.model_slots.acquire(blocking=False):
             return None
         try:
-            return explain_external_fact(
+            return explain_missing_evidence(
                 self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
                 self.settings.reader_model, question, timeout,
             )
@@ -290,7 +309,9 @@ class Agent:
         ranked, position = ranked_excerpts(state["engine"], question, choices)
         trace = state.get("trace_id")
         log.info("excerpt_ranked trace_id=%s candidates=%d seconds=%.4f", trace, len(ranked), perf_counter() - start)
-        if ranked and position:
+        # A unique position match proves only the location. In a compound
+        # question the reader must also check the other requested steps.
+        if ranked and position and not question_parts(question):
             score, _, best = ranked[0]
             if (score[0] and score[1] >= 3 and score[2]
                     and (len(ranked) == 1 or score[:2] > ranked[1][0][:2])):
