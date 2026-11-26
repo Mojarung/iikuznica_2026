@@ -123,3 +123,26 @@ def test_standard_for_one_surface_does_not_extend_to_second_surface():
                                          "тоже протирают этим же составом.", question, quotes)
     assert standards_match_operation("Внутреннюю поверхность кольца обработать составом по ГОСТ 1234-56. "
                                      "Наружную сторону крышки протереть составом.", question, quotes)
+
+
+def test_module_imprint_cannot_become_part_of_repair_instructions():
+    from app.agent.quote_reader import instruction_window
+
+    body = "Нанести защитное покрытие.\nДать поверхности высохнуть."
+    imprint = "\nДействительно: Все 777-21-400\nСтраница 9\nРуководство по ремонту\nдвигателей ТЕСТ-777, ТЕСТ-7771,"
+    hit = {"source_id": "x", "text": body + imprint}
+    assert instruction_window(hit) == {"source_id": "x", "text": body}
+    assert hit["text"] == body + imprint
+    for text in (body + imprint.replace("Все", "Только исполнение"), body + imprint + "\nДалее установить деталь."):
+        assert instruction_window({"text": text})["text"] == text
+
+
+def test_recovery_retains_secondary_page_after_rejecting_one_incorrect_claim():
+    from app.agent.quote_reader import recovery_fragments
+
+    many = [{"text": "Проверить крышку узла и крепление винта."} for _ in range(6)]
+    required = {"text": "Осмотреть уплотнение и заменить."}
+    selection = GroundedAnswer.model_validate({"answer": "…", "passages": [
+        {"fragment": 1, "quote": many[0]["text"]}, {"fragment": 7, "quote": required["text"]}]})
+    assert recovery_fragments("Как проверить крышку узла и крепление винта?", [*many, required],
+                              selection, reconsider_sources=True)[:2] == [many[0], required]
