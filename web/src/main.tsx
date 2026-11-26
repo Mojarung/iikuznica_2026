@@ -1,6 +1,6 @@
 import { useReveal } from "./useReveal";
 import { Icon } from "./Icon";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, type FleetSummary, type Profile } from "./api";
 import { Fleet } from "./Fleet";
@@ -15,7 +15,10 @@ function App() {
     sessionStorage.getItem("mechanic-profile") === "chief" ? "chief" : "mechanic"
   );
   const [view, setView] = useState<Workspace>("mechanic");
-  const workspace = useReveal<HTMLElement>(view);
+  const workspace = useReveal<HTMLElement>(view + profile);
+  const [requested, requestProfile] = useState(profile);
+  const [retry, setRetry] = useState(0);
+  const activeProfile = useRef(profile);
   const [summary, setSummary] = useState<FleetSummary>();
   const [loadError, setLoadError] = useState("");
   const [selection, setSelection] = useState<{ vehicleId: string; sessionId: string; nonce: number }>();
@@ -23,25 +26,27 @@ function App() {
     setLoadError("");
     try {
       const result = await api<FleetSummary>(profile, "/fleet", { signal });
-      if (!signal?.aborted) setSummary(result);
+      if (!signal?.aborted && activeProfile.current === profile) setSummary(result);
     } catch (error) {
-      if (!signal?.aborted) setLoadError((error as Error).message);
+      if (!signal?.aborted && activeProfile.current === profile) setLoadError((error as Error).message);
     }
   }, [profile]);
 
   useEffect(() => {
     const controller = new AbortController();
-    void reloadFleet(controller.signal);
+    setLoadError("");
+    api<FleetSummary>(requested, "/fleet", {signal: controller.signal}).then(result => {
+      if (controller.signal.aborted) return;
+      if (activeProfile.current !== requested) setSelection(undefined);
+      activeProfile.current = requested;
+      setSummary(result);
+      setProfile(requested);
+      sessionStorage.setItem("mechanic-profile", requested);
+    }).catch(error => {
+      if (!controller.signal.aborted) setLoadError(error.message);
+    });
     return () => controller.abort();
-  }, [reloadFleet]);
-
-  function changeProfile(next: Profile) {
-    if (next === profile) return;
-    sessionStorage.setItem("mechanic-profile", next);
-    setSelection(undefined);
-    setSummary(undefined);
-    setProfile(next);
-  }
+  }, [requested, retry]);
 
   return <>
     <a className="skip-link" href="#main-content">К рабочему месту</a>
@@ -60,14 +65,14 @@ function App() {
         </button>
         <div popover="auto" id="role-switcher" className="role-menu">
           {(["mechanic","chief"] as const).map(role => <button key={role} aria-pressed={profile === role}
-            onClick={() => { changeProfile(role); document.getElementById("role-switcher")?.hidePopover(); }}>
+            onClick={() => { requestProfile(role); document.getElementById("role-switcher")?.hidePopover(); }}>
             <img src={`/role-${role}.png`} alt=""/><span>{role === "chief" ? "Главный механик" : "Механик"}</span>{profile === role && <span aria-hidden="true">✓</span>}</button>)}
         </div>
       </div>
     </header>
     <main ref={workspace} id="main-content" className="garage-canvas">
       {loadError && <div className="alert" role="alert">
-        <span>{loadError}</span><button className="secondary" onClick={() => void reloadFleet()}>Повторить</button>
+        <span>{loadError}</span><button className="secondary" onClick={() => setRetry(value => value + 1)}>Повторить</button>
       </div>}
       {!summary && !loadError && <p role="status">Загружаем парк…</p>}
       {summary && <>

@@ -107,3 +107,5 @@ a { color:var(--accent); } :focus-visible { outline:2px solid var(--accent); out
   .garage-nav.ui-tabs::after { z-index:-1; left:4px; top:4px; bottom:4px; width:calc(50% - 4px); height:auto; border-radius:17px; background:var(--tint); }
   .garage-nav .ui-icon { width:20px; height:20px; }
 }
+.role-trigger { width:174px; max-width:48%; justify-content:space-between; }
+.role-trigger > span:nth-child(2) { text-align:left; flex:1; line-height:1.15; }
