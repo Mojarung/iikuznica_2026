@@ -3,7 +3,7 @@ import re
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StringConstraints
@@ -50,6 +50,21 @@ def dialog_response(conn, row: dict):
     return {key: row[key] for key in (
         "dialog_id", "version", "vehicle_id", "session_id", "messages", "diagnosis", "pending",
     )} | {"ticket": ticket}
+
+
+@router.get("")
+def list_dialogs(
+    offset: int = Query(default=0, ge=0), user: Profile = Depends(profile), conn=Depends(database),
+):
+    rows = conn.execute(
+        """SELECT dialog_id, vehicle_id, session_id, updated_at,
+                  COALESCE(left(jsonb_path_query_first(messages, '$[*] ? (@.role == "user")')->>'text', 100),
+                           diagnosis->>'anomaly_title', 'Диагностика записи') AS title
+           FROM dialogs WHERE fleet_id = %s AND owner = %s
+           ORDER BY updated_at DESC, dialog_id DESC LIMIT 31 OFFSET %s""",
+        (user.fleet_id, user.owner, offset),
+    ).fetchall()
+    return {"items": rows[:30], "has_more": len(rows) > 30}
 
 
 @router.post("", status_code=201)
