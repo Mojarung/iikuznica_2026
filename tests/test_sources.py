@@ -1,0 +1,78 @@
+import os
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+
+def test_scope_never_infers_shared_applicability_from_an_ambiguous_fragment():
+    from app.knowledge.catalog import MANUALS, applicable_engines
+
+    combined = MANUALS["zmz-4090-re-rk"]
+    assert applicable_engines(combined, "Для двигателя ЗМЗ-40904.10 используется") == ["ЗМЗ-40904.10"]
+    assert applicable_engines(combined, "Для двигателя ЗМЗ-40905.10 используется") == ["ЗМЗ-40905.10"]
+    assert applicable_engines(combined, "ЗМЗ-40904.10 и ЗМЗ-40905.10\nразмер 105 мм") == []
+    assert applicable_engines(combined, "размер 105 мм") == []
+    assert applicable_engines(combined, "Проверки для обоих двигателей") == list(combined.engines)
+
+
+def test_sparse_search_keeps_numbers_and_russian_inflections():
+    from app.knowledge.retrieve import lexical_terms, sparse
+
+    assert "0.35" in lexical_terms("Зазор 0,35 мм в клапанах")
+    assert set(lexical_terms("Зазора клапанного механизма")) & set(lexical_terms("зазор"))
+    assert sparse("зазор 0,35 мм") == sparse("Зазор 0.35 мм")
+
+
+def test_evidence_ranking_filters_before_both_hybrid_branches():
+    from app.knowledge.retrieve import rank
+
+    def fragment(id_, doc, page, engine, text):
+        return dict(source_id=id_, manual_id=doc, pdf_page=page, engine_scope=[engine], text=text,
+                    section="Регулировка двигателя")
+
+    wrong = fragment("wrong", "wrong", 1, "ЯМЗ-536", "тепловой зазор клапанов")
+    right = fragment("right", "right", 31, "ЯМЗ-236М2", "тепловой зазор клапанов")
+    distractor = fragment("other", "right", 30, "ЯМЗ-236М2", "проверка аккумулятора")
+    assert [item["source_id"] for item in rank([wrong, right, distractor], "ЯМЗ-236М2", "зазор клапана")] == ["right"]
+
+
+@pytest.mark.parametrize(("manual_id", "page", "number"), [
+    ("yamz-236-re", 31, "0,25"),
+    ("yamz-536-re", 173, "0,30"),
+])
+def test_verified_clearance_pages_preserve_numbers_and_coordinates(manual_id, page, number):
+    from app.knowledge.catalog import MANUALS
+    from app.knowledge.ingest import PdfDocument, page_fragments, sha256_file
+
+    folder = Path(os.getenv("MANUALS_PATH", "materials"))
+    path = folder / MANUALS[manual_id].filename
+    if not path.exists():
+        pytest.skip("requires customer-provided manuals")
+    with PdfDocument(path) as document, closing(document[page - 1]) as pdf_page:
+        fragments, _ = page_fragments(MANUALS[manual_id], pdf_page, page, sha256_file(path))
+    verified = [item for item in fragments if number in item["text"] and item["verified"]]
+    assert all(item["fault_code"] == "F01" and item["answer_text"] for item in verified)
+    boxes = [item["bbox"] for item in verified]
+    assert boxes
+    for left, top, right, bottom in boxes:
+        assert 0 <= left < right <= 1
+        assert 0 <= top < bottom <= 1
+    assert any("холодном двигателе" in item["text"] for item in verified)
+
+
+@pytest.mark.parametrize(("page", "phrase", "scope"), [
+    (26, "неэтилированный бензин", ["ЗМЗ-40904.10", "ЗМЗ-40905.10"]),
+    (42, "ранних лет выпуска", ["ЗМЗ-40904.10"]),
+])
+def test_shared_zmz_sections_preserve_their_real_applicability(page, phrase, scope):
+    from app.knowledge.catalog import MANUALS
+    from app.knowledge.ingest import PdfDocument, compact, page_fragments
+
+    manual = MANUALS["zmz-4090-re-rk"]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires customer-provided manuals")
+    with PdfDocument(path) as document, closing(document[page - 1]) as pdf_page:
+        hits, _ = page_fragments(manual, pdf_page, page, "test")
+    assert any(phrase in compact(hit["text"]).casefold() and hit["engine_scope"] == scope for hit in hits)
