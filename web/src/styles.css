@@ -361,6 +361,13 @@ select { text-overflow: ellipsis; }
 .manual-figure img { width: 100%; height: auto;  }
 .source-card:has(.manual-figure) { grid-template-columns: minmax(0,1fr); }
 .source-card:not(:has(.source-preview)) { grid-template-columns: minmax(0,1fr); }
+@media (prefers-reduced-motion: no-preference) {
+  .verdict-mark { animation: verdict-arrival 160ms ease-out; }
+  @keyframes verdict-arrival {
+    from { opacity: .5; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
 @media (max-width: 580px) {
   .diagnostic-heading { gap: 10px; }
   .vehicle-photo { width: 100%; }
