@@ -44,6 +44,8 @@ def test_partial_stale_conditional_and_conflicting_steps_abstain():
         [hit(STEP), hit(STEP.replace("амперметру", "вольтметру"))],
     ):
         assert procedure_reply(ENGINE, Q, items) is None
+    waiting = "Для проверки уровня масла необходимо подождать не менее 10 минут."
+    assert procedure_reply(ENGINE, "Чем проверить уровень масла?", [hit(waiting)]) is None
 
 
 def test_flattened_columns_and_partial_lists_cannot_support_steps():
@@ -68,3 +70,7 @@ def test_live_pdf_steps(manual_id, page, question, phrase):
         hits, _ = page_fragments(manual, pdf_page, page, sha256_file(path))
     source, = procedure_reply(manual.engines[0], question, hits)["evidence"]
     assert phrase in source["quote"] and source["quote"] in source["text"]
+    if page == 99:
+        assert source["quote"].startswith("Затяжку болтов начинать")
+        clipped = source["quote"].split(";\n• 3 прием")[0] + "."
+        assert procedure_reply(manual.engines[0], question, [source | {"text": clipped}]) is None
