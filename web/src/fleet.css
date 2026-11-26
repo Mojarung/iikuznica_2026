@@ -38,6 +38,9 @@
 .register-tag[data-state=quarantine]::before { background:#ff9089; }
 .register-arrow { justify-self:end; color:var(--register-faint); }
 .register-empty,.register-detailbody { padding:clamp(14px,2vw,24px); }
+.register-pagination { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:58px;
+  padding:7px clamp(14px,2vw,28px); border-top:1px solid var(--register-rule); }
+.register-pagination span { color:var(--muted); font-size:.83rem; font-variant-numeric:tabular-nums; }
 .register-detailbar { display:flex; align-items:center; justify-content:space-between; padding:10px 16px; border-bottom:1px solid var(--register-rule); }
 .register-detailbar h2,.register-trend h3,.register-detailblock h3 { font-size:1rem; font-weight:600; }
 .register-close { border:0; min-width:44px; min-height:44px; font-size:1.6rem; border-radius:8px; }
