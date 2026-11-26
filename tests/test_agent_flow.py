@@ -15,6 +15,25 @@ class Manuals:
         }]
 
 
+def test_refusal_does_not_attach_an_unrelated_page_from_the_same_engine():
+    from app.agent.evidence import NO_EVIDENCE
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    class UnrelatedManuals(Manuals):
+        def search(self, *args, **kwargs):
+            page, = super().search(*args, **kwargs)
+            return [page | {"verified": False, "fault_code": None, "answer_text": ""}]
+
+    with httpx.Client() as client:
+        result = Agent(Settings(), client, UnrelatedManuals()).turn(
+            "question", fleet_id="demo", vehicle_id="B418HK98", session_id="S-0009",
+            engine="ЯМЗ-536", question="Как отремонтировать подшипник генератора?",
+        )
+    assert result["reply"]["text"] == NO_EVIDENCE
+    assert result["reply"]["evidence"] == []
+
+
 def test_button_diagnoses_fixture_then_searches_scoped_manual():
     from app.agent.graph import Agent
     from app.config import Settings
@@ -98,6 +117,20 @@ def test_compound_sensor_excerpt_requires_both_placement_and_measurement():
     ranked, _ = ranked_excerpts("ЯМЗ-536", question, [hit])
     assert ranked[0][2]["evidence"][0]["quote"] == f"{location}\n{purpose}"
     assert not ranked_excerpts("ЯМЗ-536", question, [hit | {"text": location}])[0]
+
+
+def test_position_excerpt_preserves_the_requested_equipment_variant():
+    from app.agent.evidence import ReferenceChoice, cited_excerpt
+
+    engine = "ЯМЗ-536"
+    question = "Механизм без дистанционной втулки. В какое отверстие установить фиксатор?"
+    passages = [dict(source_id="assembly", manual_id="yamz-536-rk", pdf_page=40, engine_scope=[engine],
+                     text="При наличии дистанционной втулки фиксатор устанавливают в нижнее отверстие.\n"
+                          "При отсутствии дистанционной втулки фиксатор устанавливают в верхнее отверстие.")]
+    assert cited_excerpt(engine, question, passages, ReferenceChoice(passage=1, start_line=1, end_line=1)) is None
+    assert "верхнее отверстие" in cited_excerpt(
+        engine, question, passages, ReferenceChoice(passage=1, start_line=2, end_line=2),
+    )["text"]
 
 
 def test_unsupported_driving_permission_is_refused():

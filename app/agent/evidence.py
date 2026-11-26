@@ -64,12 +64,18 @@ QUANTITY = re.compile(
     r"\d\s*(?:°\s*[CcСс]|мм\b|см\b|кПа\b|МПа\b|бар\b|кг\b|В\b|"
     r"Н\s*[·⋅*]?\s*м\b|мин\b|об/мин\b|%)", re.I,
 )
-PARAGRAPH_NUMBER = re.compile(r"^\s*(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+(?=[а-яёa-z])", re.I)
-POSITION_QUESTION = re.compile(r"\b(?:где|куда|в\s+какую\s+сторону)\b", re.I)
+PARAGRAPH_NUMBER = re.compile(
+    r"^\s*(?:(?:\d+[.)]|\d+(?:\.\d+)+\.?)\s+(?=[а-яёa-z])|\d{1,2}\s+(?=(?-i:[А-ЯЁA-Z])))", re.I,
+)
+POSITION_QUESTION = re.compile(
+    r"\b(?:где|куда|в\s+какую\s+сторону|в\s+какое\s+отверстие|как\s+(?:с)?ориентир\w*)\b", re.I,
+)
 POSITION_CLAUSE = re.compile(
-    r"\b(?:располага\w*|располож\w*|размещ\w*|находит\w*|установлен\w*|"
+    r"\b(?:располага\w*|располож\w*|размещ\w*|находит\w*|установлен\w*|устанавлива\w*|направлен\w*|"
     r"со\s+стороны|справа|слева|сверху|снизу|в\s+(?:верхн|нижн|передн|задн)\w*\s+части)\b", re.I,
 )
+SETUP = re.compile(r"\b(?P<state>без|при\s+отсутствии|при\s+наличии)\s+(?P<part>[^,?.!;]{3,90})", re.I)
+UNIDENTIFIED = re.compile(r"\b(?:неизвестн|неопознанн|неуказанн)\w*\b", re.I)
 ADDITIONAL_QUESTION = re.compile(r"\bи\s+(?:что|какие|какой|сколько|как|почему|зачем)\b", re.I)
 MEASURED_PROPERTY_QUESTION = re.compile(
     r"\b(?:какие|какую|какой)\s+(?:(?:два|две|три)\s+)?(?:параметр|величин|показател)\w*"
@@ -78,6 +84,17 @@ MEASURED_PROPERTY_QUESTION = re.compile(
 MEASUREMENT_DECLARATION = re.compile(
     r"\b(?:предназначен\w*\s+для|служит\s+для)\s+(?:измерен|контрол|регистрац)\w*\b", re.I,
 )
+CLAUSE_FILLER = re.compile(
+    r"\b(?:сколько|что|он|она|оно|они|его|е[её]|их|обычно|именно|предусмотр\w*|"
+    r"требу\w*|нужн\w*|долж\w*|допуска\w*|провер\w*|контролир\w*)\b", re.I,
+)
+COUNT_ANSWER = re.compile(
+    r"(?<![\w.,-])(?:\d{1,3}|од(?:ин|на|но)|дв[ае]|тр[иё]|четыре|пять|шесть|семь|восемь|девять|десять)"
+    r"\s+[а-яё]", re.I,
+)
+CHECK_QUESTION = re.compile(r"^что\s+(?:нужно\s+)?(?:провер|контролир)\w*", re.I)
+CHECK_ANSWER = re.compile(r"\b(?:провер|контролир|проконтролир)\w*", re.I)
+TIME_ORDER = re.compile(r"\b(?:до|перед|после|во\s+время)\b", re.I)
 
 
 CLAUSE_BREAK = re.compile(
@@ -93,11 +110,42 @@ def question_parts(question):
     return parts if 2 <= len(parts) <= 3 and all(parts) else []
 
 
+def reviewed_clause(reply, part):
+    """Reuse a verified sentence only when it covers the dependent question's anchors."""
+    from app.knowledge.retrieve import lexical_terms
+
+    if POSITION_QUESTION.search(part):
+        predicate = POSITION_CLAUSE
+    elif re.match(r"^сколько\b", part, re.I):
+        predicate = COUNT_ANSWER
+    elif CHECK_QUESTION.search(part):
+        predicate = CHECK_ANSWER
+    else:
+        return None
+
+    def anchors(text):
+        text = re.sub(r"\bмаксимальн\w*\b", "наибольший", text, flags=re.I)
+        return set(lexical_terms(CLAUSE_FILLER.sub(" ", text)))
+
+    requested = anchors(part)
+    if not requested:
+        return None
+    stages = {"до" if item == "перед" else item for item in TIME_ORDER.findall(part.lower())}
+    for source in reply["evidence"]:
+        if not source.get("verified"):
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[А-ЯЁA-Z])", source.get("answer_text", "")):
+            stated = {"до" if item == "перед" else item for item in TIME_ORDER.findall(sentence.lower())}
+            if predicate.search(sentence) and requested <= anchors(sentence) and stages <= stated:
+                return reply
+    return None
+
+
 def combine_answers(replies):
     evidence = {}
     lines = []
     for index, reply in enumerate(replies, 1):
-        if reply is None:
+        if not reply or not reply.get("evidence"):
             lines.append(f"Для части вопроса №{index} недостаточно подтверждённых данных.")
             continue
         numbers = []
@@ -152,6 +200,16 @@ def cited_excerpt(engine: str, question: str, choices: list[dict], choice: Refer
         return None
     if not 25 <= len(excerpt) <= 950 or not supports_requested_property({"answer_text": excerpt}, question):
         return None
+    if POSITION_QUESTION.search(question):
+        setup = SETUP.search(question)
+        if UNIDENTIFIED.search(question):
+            return None
+        if setup:
+            present = setup["state"].lower().endswith("наличии")
+            component = set(lexical_terms(setup["part"]))
+            if not any(other["state"].lower().endswith("наличии") == present
+                       and component <= set(lexical_terms(other["part"])) for other in SETUP.finditer(excerpt)):
+                return None
     if mentioned_engines(excerpt) - {engine}:
         manual = MANUALS.get(evidence.get("manual_id"))
         if manual is None or applicable_engines(manual, excerpt, evidence.get("pdf_page")) != [engine]:
@@ -199,7 +257,7 @@ def ranked_excerpts(engine: str, question: str, sources: list[dict]):
                 matches = len(terms.intersection(lexical_terms(text)))
                 if matches < max(2, (len(terms) + 2) // 3):
                     continue
-                endings = (".", "!", "?", ":") if location_and_measurements else (".", "!", "?")
+                endings = (".", "!", "?", ";", ":") if location_and_measurements else (".", "!", "?", ";")
                 score = (position and bool(POSITION_CLAUSE.search(text)), matches,
                          text.rstrip().endswith(endings), -len(text))
                 candidates.append((score, ReferenceChoice(passage=passage, start_line=start + 1, end_line=end + 1)))

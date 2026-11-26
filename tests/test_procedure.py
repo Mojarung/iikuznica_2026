@@ -55,10 +55,74 @@ def test_flattened_columns_and_partial_lists_cannot_support_steps():
     assert procedure_reply(ENGINE, question, [hit(table), hit(partial)]) is None
 
 
+def test_grouped_orientation_requires_the_requested_number_and_component():
+    text = ("Метки крышки и корпуса насоса должны быть сориентированы так: для 1–3 секций "
+            "они направлены в разные стороны, а для 4–8 секций метки направлены в одну\nсторону.")
+    question = "Собираю насос восьмой секции. Как ориентировать метки крышки относительно корпуса?"
+    reply = procedure_reply(ENGINE, question, [hit(text)])
+    assert "4–8 секций" in reply["text"] and "в одну сторону" in reply["text"]
+    assert reply["evidence"][0]["quote"] == text
+    assert procedure_reply(ENGINE, question.replace("восьмой", "девятой"), [hit(text)]) is None
+    assert procedure_reply(ENGINE, question.replace("секции", "втулки"), [hit(text)]) is None
+
+
+def test_combined_installation_uses_the_material_for_the_requested_surface_only():
+    text = ("2. Установить пробку редуктора:\n"
+            "– смазать кольцо маслом;\n"
+            "– установить пробку в отверстие крышки, предварительно нанеся на резьбу пробки герметик.")
+    question = "Куда поставить пробку редуктора и чем обработать её резьбу перед установкой?"
+    reply = procedure_reply(ENGINE, question, [hit(text)])
+    assert "в отверстие крышки" in reply["text"] and "резьбу пробки герметик" in reply["text"]
+    assert "маслом" not in reply["text"] and reply["evidence"][0]["quote"] == text
+    assert procedure_reply(ENGINE, question.replace("резьбу", "фланец"), [hit(text)]) is None
+
+
+def test_direct_material_instruction_requires_joint_surfaces_and_a_unique_product():
+    step = "Смазать резьбу и торцы шпилек крышки редуктора\nконсистентной смазкой!"
+    text = ("ПРЕДУПРЕЖДЕНИЕ\n" + step
+            + "\nДействительно: Все 536-20-050020-050\nСтраница 3\nРуководство по ремонту\nдвигателей ЯМЗ-5361.")
+    other_joint = hit(step.replace("редуктора", "насоса"), source_id="other")
+    partial = hit("Смазать резьбу шпилек крышки редуктора моторным маслом М10Г2к.", source_id="partial")
+    question = "При сборке чем смазывают крепёж крышки редуктора и какие поверхности шпилек нужно смазать?"
+    reply = procedure_reply(ENGINE, question, [partial, other_joint, hit(text)])
+    assert reply["evidence"][0]["quote"] == step and reply["evidence"][0]["quoted_lines"] == [2, 3]
+    assert "М10Г2к" not in reply["text"]
+    conflict = hit(step.replace("консистентной смазкой", "трансмиссионным маслом"), source_id="conflict")
+    mixed = hit("Смазать торцы шпилек корпуса насоса и резьбу шпилек крышки редуктора консистентной смазкой!")
+    assert procedure_reply(ENGINE, question, [partial, other_joint]) is None
+    assert procedure_reply(ENGINE, question, [mixed]) is None
+    assert procedure_reply(ENGINE, question.replace("шпилек", "винтов"), [hit(text)]) is None
+    assert procedure_reply(ENGINE, question, [hit(text), conflict]) is None
+
+
+def test_retry_procedure_preserves_the_wait_attempts_and_equipment_mode():
+    general = ("Если поток не восстановился, повторную продувку можно выполнить спустя 4–5 минут. "
+               "Если после двух попыток поток не восстановился, следует проверить сетку.")
+    assisted = general.replace("4–5 минут", "40 секунд")
+    sources = [hit(general, section="Работа агрегата"), hit(assisted, section="Работа с блоком БП")]
+    question = "Без БП поток не восстановился. Когда повторить продувку и что делать, если две попытки не помогли?"
+    assert procedure_reply(ENGINE, question, sources)["evidence"][0]["quote"] == general
+    assert procedure_reply(ENGINE, question.replace("Без БП", "С БП"), sources)["evidence"][0]["quote"] == assisted
+    assert procedure_reply(ENGINE, question.replace("две попытки", "три попытки"), sources) is None
+
+
+def test_staged_tightening_requires_both_torque_values_and_the_named_joint():
+    text = ("4. Винты крепления фланца насоса должны быть затянуты в два приёма, начиная с верхнего винта:\n"
+            "– предварительно – от 4 до 5 Н·м;\n"
+            "– окончательно – от 10 до 15 Н·м.")
+    question = "Ставлю фланец насоса. С какого винта начинать и какие моменты при предварительной и окончательной затяжке?"
+    reply = procedure_reply(ENGINE, question, [hit(text)])
+    assert "с верхнего винта" in reply["text"] and "5 Н·м" in reply["text"] and "15 Н·м" in reply["text"]
+    assert procedure_reply(ENGINE, question.replace("насоса", "фильтра"), [hit(text)]) is None
+    assert procedure_reply(ENGINE, question.replace("винта", "винта М8"), [hit(text)]) is None
+
+
 @pytest.mark.parametrize(("manual_id", "page", "question", "phrase"), [
     ("yamz-536-re", 161, Q, "по амперметру"),
     ("zmz-5234-rk", 21, "Чем проверить зазор между коромыслом и стержнем клапана?", "с помощью щупа"),
     ("yamz-536-re", 99, "Каков порядок затяжки шатунных болтов?", "• 3 прием – довернуть болты"),
+    ("yamz-536-rk", 319, "Чем смазывают крепёж крышек коренных подшипников и какие поверхности болтов смазывают?",
+     "подшипников моторным маслом!"),
     ("zmz-5234-rk", 28, "Каков порядок проверки уровня масла?", "до упора;"),
 ])
 def test_live_pdf_steps(manual_id, page, question, phrase):
