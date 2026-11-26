@@ -3,7 +3,7 @@ from unicodedata import normalize
 
 from pydantic import BaseModel, Field
 
-from app.knowledge.catalog import MANUALS, applicable_engines, matches_reviewed_topic
+from app.knowledge.catalog import MANUALS, applicable_engines, matches_reviewed_topic, supports_requested_property
 from app.knowledge.norms import TechnicalNorm
 
 
@@ -59,7 +59,7 @@ ADDITIONAL_QUESTION = re.compile(r"\bи\s+(?:что|какие|какой|ско
 
 
 CLAUSE_BREAK = re.compile(
-    r"(?:\s+(?:и|а)\s+|\?\s+)(?=(?:при\s+како|до\s+како|в\s+како|"
+    r"(?:\s+(?:и|а)\s+|\?\s+)(?=(?:(?:при|до|в|из|с|от|на)\s+како|"
     r"как\w*\b|что\b|где\b|когда\b|сколько\b|чем\b|зачем\b|почему\b))", re.I,
 )
 
@@ -91,7 +91,7 @@ def combine_answers(replies):
 
 
 class ReferenceChoice(BaseModel):
-    passage: int = Field(ge=0, le=5, description="Номер выдержки, 0 при отсутствии ответа")
+    passage: int = Field(ge=0, le=24, description="Номер выдержки, 0 при отсутствии ответа")
     start_line: int = Field(default=0, ge=0, description="Первая строка включительно, счёт с единицы")
     end_line: int = Field(default=0, ge=0, description="Последняя строка включительно")
 
@@ -120,7 +120,9 @@ def cited_excerpt(engine: str, question: str, choices: list[dict], choice: Refer
             and choice.end_line - choice.start_line < 9):
         return None
     excerpt = "\n".join(lines[choice.start_line - 1:choice.end_line]).strip()
-    if not 25 <= len(excerpt) <= 950:
+    if not re.match(r"(?:\d+[.)]\s*)?[А-ЯЁA-Z]", excerpt) or not excerpt.endswith((".", "!", "?", ";")):
+        return None
+    if not 25 <= len(excerpt) <= 950 or not supports_requested_property({"answer_text": excerpt}, question):
         return None
     if mentioned_engines(excerpt) - {engine}:
         manual = MANUALS.get(evidence.get("manual_id"))
@@ -154,7 +156,7 @@ def ranked_excerpts(engine: str, question: str, sources: list[dict]):
         for start, first in enumerate(lines):
             if not first.strip():
                 continue
-            for end in range(start, min(start + 4, len(lines))):
+            for end in range(start, min(start + 7, len(lines))):
                 line = lines[end]
                 if end > start and (not line.strip() or PARAGRAPH_NUMBER.match(line)):
                     break

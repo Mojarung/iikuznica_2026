@@ -77,11 +77,15 @@ def overlap(query_terms, hit):
     return found if len(found) >= min(2, len(query_terms)) else set()
 
 
+def eligible_passage(hit, question):
+    return not hit.get("verified") or hit.get("fault_code") == "F01" or matches_reviewed_topic(hit, question)
+
+
 def rank(hits, engine, question, limit=5):
     """Lexical baseline for a portable prepared corpus."""
     terms = set(lexical_terms(question))
     candidates = [(hit, Counter(lexical_terms(evidence_text(hit))))
-                  for hit in hits if engine in hit["engine_scope"]]
+                  for hit in hits if engine in hit["engine_scope"] and eligible_passage(hit, question)]
     idf = {term: math.log(1 + len(candidates) / (1 + sum(term in tokens for _, tokens in candidates)))
            for term in terms}
     ranked = []
@@ -155,7 +159,7 @@ class Knowledge:
         version = self._version(fleet_id, engine)
         if version is None:
             return []
-        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-2-reviewed-library",
+        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-2-reviewed-property",
                        mode, limit, " ".join(question.casefold().split()))
         key = "manual-search:" + hashlib.sha256(json.dumps(key_context, ensure_ascii=False).encode()).hexdigest()
         try:
@@ -190,7 +194,7 @@ class Knowledge:
         else:
             points = self.client.query_points(**params, query=sparse_query, using="words").points
         candidates = [
-            point.payload for point in points if point.payload
+            point.payload for point in points if point.payload and eligible_passage(point.payload, question)
             and (matches_reviewed_topic(point.payload, question) or overlap(terms, point.payload))
         ]
         candidates.extend(hit for hit in self._reviewed(version, engine) if matches_reviewed_topic(hit, question))
@@ -213,6 +217,32 @@ class Knowledge:
             hits.extend(point.payload for point in points if point.payload)
             if offset is None:
                 return hits
+
+    def page_passages(self, fleet_id, engine, hits):
+        """Retrieve other text windows on the cited pages, retaining the exact PDF revision."""
+        pages = {(hit["manual_id"], hit["pdf_page"], hit["source_sha256"]) for hit in hits
+                 if hit.get("source_sha256") and engine in hit["engine_scope"]}
+        if not pages:
+            return []
+        if self.local:
+            candidates = self._local_corpus()
+        else:
+            version = self._version(fleet_id, engine)
+            if version is None:
+                return []
+            criteria = scope_filter(engine)
+            criteria.should = [
+                models.Filter(must=[
+                    models.FieldCondition(key="manual_id", match=models.MatchValue(value=manual)),
+                    models.FieldCondition(key="pdf_page", match=models.MatchValue(value=page)),
+                    models.FieldCondition(key="source_sha256", match=models.MatchValue(value=digest)),
+                ]) for manual, page, digest in sorted(pages)
+            ]
+            points, _ = self.client.scroll(f"manuals_{version}", scroll_filter=criteria, limit=128,
+                                           with_payload=True, with_vectors=False)
+            candidates = [point.payload for point in points if point.payload]
+        return [hit for hit in candidates if engine in hit["engine_scope"] and hit.get("quality") == "text_layer"
+                and (hit["manual_id"], hit["pdf_page"], hit["source_sha256"]) in pages]
 
     def find(self, fleet_id, engine, source_id):
         try:
