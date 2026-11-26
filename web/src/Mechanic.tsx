@@ -280,15 +280,11 @@ export function Mechanic({ profile, vehicles, selection }: {
   return <>
     <section className="garage" hidden={Boolean(source)} aria-label="Диалог диагностики">
       <div className="conversation-desk">
+      <ChatHistory profile={profile} disabled={locked} currentId={dialog?.dialog_id} version={dialog?.version}
+        start={() => {choose(vehicleId, sessionId, true); setShowMachine(false); composer.current?.focus();}}
+        open={id => {choose(vehicleId, sessionId, true); setShowMachine(false); restore(id);}}/>
       <header className="thread-heading">
         <div><h1>Чат с механиком</h1><p><span>{context?.engine_model}</span> · {vehicleId} · {sessionId}</p></div>
-        <div className="chat-actions">
-          <button type="button" disabled={locked} onClick={() => {choose(vehicleId, sessionId, true); composer.current?.focus();}}>Новый чат</button>
-          <ChatHistory profile={profile} disabled={locked} currentId={dialog?.dialog_id} open={id => {
-            choose(vehicleId, sessionId, true);
-            restore(id);
-          }}/>
-        </div>
         <button className="machine-toggle" aria-expanded={showMachine} aria-controls="thread-machine" onClick={() => setShowMachine(!showMachine)}><Icon name="fleet"/>{showMachine ? "Закрыть" : "Выбрать машину"}<Icon name="down"/></button>
       </header>
       <aside className={"thread-machine" + (showMachine ? " is-open" : "")} id="thread-machine">
