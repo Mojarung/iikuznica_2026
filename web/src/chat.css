@@ -90,3 +90,17 @@
   .thread-machine.is-open { transition-delay:0s; }
   .machine-toggle .ui-icon:last-child { transition:transform .24s; }
 }
+.diagnose-shortcut,.metrics-toggle { display:inline-flex; align-items:center; gap:8px; min-height:44px; }
+.diagnose-shortcut .ui-icon { color:var(--accent); }
+.metrics-toggle { padding:4px 2px; border:0; background:transparent; color:var(--accent); text-align:left; }
+.metrics-toggle svg { transform:rotate(-90deg); }
+.metrics-toggle[aria-expanded=true] svg { transform:none; }
+.metrics-fold { display:grid; grid-template-rows:0fr; opacity:0; }
+.metrics-fold[data-open=true] { grid-template-rows:1fr; opacity:1; }
+.metrics-fold > div { min-height:0; overflow:hidden; }
+@media(prefers-reduced-motion:no-preference) {
+  .metrics-fold { transition:grid-template-rows .32s cubic-bezier(.22,.7,.3,1),opacity .25s; }
+  .metrics-toggle svg { transition:transform .26s; }
+  .thread-flow .garage-result { animation:result-in .3s ease-out; }
+  @keyframes result-in { from { opacity:.3; transform:translateY(7px); } to { opacity:1; transform:none; } }
+}

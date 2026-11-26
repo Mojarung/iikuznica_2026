@@ -107,7 +107,7 @@ test("на телефоне открывает основание и возвр�
   const service = await stubService(page);
   await page.goto("/");
   await expect(page.getByText("ЯМЗ-236М2").first()).toBeVisible();
-  await page.getByRole("button", { name: "Получить результат диагностики" }).click();
+  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
   await expect(page.getByRole("heading", { name: "Обнаружена аномалия" })).toBeVisible();
   await expect(page.getByText(/⚠ Запись с помехами/)).toBeVisible();
   expect(service.diagnosisRequests).toEqual([{ version: 1 }]);
@@ -131,7 +131,7 @@ test("на телефоне открывает основание и возвр�
 test("отправляет только сохранённую версию после отдельного подтверждения", async ({ page }) => {
   const service = await stubService(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Получить результат диагностики" }).click();
+  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
   await page.getByRole("button", { name: "Создать заявку" }).click();
   await page.getByRole("textbox", { name: "Заключение" }).fill("Осмотреть клапанный механизм");
   await expect(page.getByRole("button", { name: "Подтвердить отправку" })).toBeDisabled();
@@ -268,7 +268,7 @@ for (const delayed of ["restore", "create", "diagnose"] as const) {
       sessionStorage.setItem("mechanic-dialog:mechanic", dialogId);
     }, id);
     await page.goto(delayed === "restore" ? "/#source=source-1" : "/");
-    const action = page.getByRole("button", { name: "Получить результат диагностики" });
+    const action = page.getByRole("button", { name: "Проверить звук двигателя" });
     try {
       if (delayed !== "restore") await action.click();
       await pending.waiting;
