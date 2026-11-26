@@ -75,6 +75,20 @@ def test_conflicting_values_and_generic_component_descriptions_abstain():
     assert extract_norm_reply(ENGINE, "Какое расстояние между центрами отверстий?", [fragment(generic)]) is None
 
 
+def test_numbered_options_keep_the_conditions_and_skip_the_neighboring_range():
+    header = "Зазор прокладок, установленных на торце приспособления, должен быть:"
+    text = (f"{header}\n"
+            "– для стальной прокладки 3 – от 0,25 до 0,32 мм;\n"
+            "– для бронзовой прокладки 4 – от 0,40 до 0,54 мм.")
+    question = "Где установить стальную прокладку позиции 3 и какой допустимый зазор?"
+    reply = extract_norm_reply(ENGINE, question, [fragment(text)])
+    assert "на торце приспособления" in reply["text"] and "0,25 до 0,32 мм" in reply["text"]
+    assert "0,40" not in reply["text"] and reply["evidence"][0]["quote"] == text
+    assert extract_norm_reply(ENGINE, question.replace("позиции 3", "позиции 4"), [fragment(text)]) is None
+    assert extract_norm_reply(ENGINE, question + " При холодной обкатке?", [fragment(text)]) is None
+    assert extract_norm_reply(ENGINE, "Какой фактический зазор стальной прокладки позиции 3?", [fragment(text)]) is None
+
+
 @pytest.mark.parametrize(("manual_id", "page", "question", "quantity"), [
     ("zmz-5234-rk", 92, QUERY, "125,5 ± 0,025 мм"),
     ("yamz-536-re", 158, "Какова температура охлаждающей жидкости?", "80-100ºС"),

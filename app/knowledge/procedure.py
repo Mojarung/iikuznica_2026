@@ -4,7 +4,7 @@ import math
 import re
 from collections import Counter
 
-from app.agent.evidence import ENGINE, SHORT_ENGINE, TRAVEL, mentioned_engines
+from app.agent.evidence import ENGINE, POSITION_QUESTION, SHORT_ENGINE, TRAVEL, mentioned_engines
 from app.knowledge.catalog import MANUALS, applicable_engines
 from app.knowledge.extract_norm import CONDITIONAL_PREFIX, CONTEXT, EXCEPTION, _applicable, _is_start, _terms
 
@@ -18,7 +18,7 @@ ACTIONS = (
     r"собра\w*|сборк\w*|подсобра\w*|подсбор\w*",
 )
 ACTIONS = tuple(re.compile(rf"\b(?:{verb})\b", re.I) for verb in ACTIONS)
-REQUEST = re.compile(r"\b(?:как|чем|каким|какой|какую|куда|посредством|порядок|последовательность)\b", re.I)
+REQUEST = re.compile(r"\b(?:как(?:им|ой|ого|ую|ое|ие|их|ом|ая)?|чем|куда|посредством|порядок|последовательность)\b", re.I)
 CASE = re.compile(r"\b(?:у\s+меня|мой|мо[её]м|моей|нашей|эт(?:ом|ой)\s+(?:тс|машин|автомобил)|"
                   r"неисправ\w*|подозрен\w*|диагноз\w*|застуч\w*|сломал\w*|F\d{2}|S-\d+)\b", re.I)
 SEQUENCE = re.compile(r"\b(?:порядок|последовательност\w*|поэтапно|пошагово)\b", re.I)
@@ -39,6 +39,50 @@ INCOMPLETE = re.compile(r"\b(?:далее|ниже|выше|согласно|т�
                         r"следующ\w*|его|е[её]|данн\w*|этом|этой|затем\s+их)\b", re.I)
 NOISE = _terms("каким способом чем пользоваться инструментом при помощи выполнить выполняется "
                "каком образом правильно порядок последовательность способ проводить произвести какой нужен")
+ORIENTATION = re.compile(r"\b(?:как\s+с?ориентир\w*|в\s+какую\s+сторону|куда\s+направ\w*)\b", re.I)
+ORDINALS = dict(zip(("перв", "втор", "трет", "четверт", "пят", "шест", "седьм", "восьм",
+                     "девят", "десят", "одиннадцат", "двенадцат"), range(1, 13), strict=True))
+ORDINALS["треть"] = 3
+ORDINAL_GROUP = re.compile(
+    r"\b(?P<ordinal>" + "|".join(ORDINALS) + r"|\d{1,2}[-–])(?:ый|ой|ого|его|ому|ему|ой|ую|й|го)\s+"
+    r"(?P<label>[а-яё-]{4,})\b", re.I,
+)
+ORIENTATION_STATEMENT = re.compile(
+    r"^[А-ЯЁ][^\n.;!?]{2,130}\b(?:сориентир|ориентир|располож)\w*"
+    r"(?:(?![.;!?](?=\s|$)).|\n){20,580}[.;](?=\s|$)", re.M,
+)
+ORIENTATION_GROUP = re.compile(
+    r"\bдля\s+(?P<numbers>\d{1,2}(?:\s*,\s*\d{1,2})+|\d{1,2}\s*[-–—]\s*\d{1,2})\s+"
+    r"(?P<label>[а-яё-]{4,})(?P<direction>[^.;!?:]{1,150}?\bв\s+(?:одну|разн\w*|противоположн\w*|ту\s+же)\s+"
+    r"сторон[уы])", re.I,
+)
+MATERIAL_REQUEST = re.compile(r"\bчем\s+(?:обрабатыва|обработ|смазыва|смаза|покры|промаз)\w*\b", re.I)
+SURFACE = re.compile(r"\b(?:резьб|поверхност|тор[це]|плоскост|фланц|кольц)\w*\b", re.I)
+SURFACE_PART = re.compile(r"\b(?:болт|винт|гайк|шпиль|корпус|уплотн|крышк|пробк)\w*\b", re.I)
+APPLICATION = re.compile(r"\b(?:нан(?:ося|еся|ести)|смазав|смазать|обработав|обработать|покрыв|покрыть)\b", re.I)
+INSTALLATION = re.compile(r"(?m)^\d{1,2}[.)]\s+(?P<header>[А-ЯЁ][^\n:]{8,180}):\s*\n"
+                          r"(?P<steps>(?:[-–•][ \t]+[^;.!?]{10,450}[;.]\s*(?:\n|$)){1,7})")
+INSTALL_BULLET = re.compile(r"(?m)^[-–•][ \t]+(?P<instruction>(?:установ|встав|запрессу)\w*[^;.!?]{15,410}[;.])",
+                            re.I)
+INSTALL_LOCATION = re.compile(r"\b(?:установ|встав|запрессу)\w*(?:\s+[а-яё-]+){0,12}\s+(?:в|на|к)\s+[а-яё-]+", re.I)
+REPEATED_OPERATION = re.compile(r"\b(?:повторить|повторять|повторн\w*)\s+(?P<operation>[а-яё-]{3,40})\b", re.I)
+RETRY_TIMING = re.compile(r"\b(?:когда|через\s+сколько|какой\s+интервал)\b", re.I)
+ATTEMPT_COUNT = re.compile(r"\b(?P<count>\d{1,2}|одн\w*|дв[ауе]\w*|тр[иеё]\w*|четыр\w*|пят\w*|шест\w*)"
+                           r"\s+попыт\w*\b", re.I)
+RETRY_PROCEDURE = re.compile(
+    r"\bЕсли[^.;!?]{3,160}?,\s*повторн\w*\s+[а-яё-]{3,40}\s+[^.;!?]{3,130}?"
+    r"\b(?:спустя|через)\s+\d+(?:[,.]\d+)?(?:\s*[-–…]\s*\d+(?:[,.]\d+)?)?\s+"
+    r"(?:мин\w*|сек\w*|с|час\w*)\.\s+Если\s+после\s+[^.;!?]{4,150}?,\s*"
+    r"(?:следует|необходимо|нужно)\s+[^.;!?]{4,130}\.", re.I,
+)
+EQUIPMENT_MARKER = re.compile(r"\b(?P<state>[Бб]ез|[Сс])\s+(?P<name>[А-ЯЁA-Z][А-ЯЁA-Z0-9-]{1,20})\b")
+TORQUE_STAGES = re.compile(
+    r"^(?:\d+(?:\.\d+)*[.)]?\s+)?(?P<object>[А-ЯЁ][^\n.!?:;]{6,100}?)\s+долж\w*\s+быть\s+затянут\w*"
+    r"(?P<order>[^.!?:;]{4,110}):\s*\n"
+    r"[-–•]\s+предварительн\w*(?P<preliminary>[^.;!?]{6,160});\s*\n"
+    r"[-–•]\s+окончательн\w*(?P<final>[^.;!?]{6,160})\.", re.M | re.I,
+)
+TORQUE_VALUE = re.compile(r"\b(?:от\s+)?\d+(?:,\d+)?(?:\s*(?:[-–…]|до)\s*\d+(?:,\d+)?)?\s*Н\s*[·⋅*]?\s*м\b", re.I)
 
 
 def _operation(text):
@@ -81,15 +125,187 @@ def _steps(text, sequence):
         yield match.start(), match[0], match[0]
 
 
+def _orientation_source(engine, question, hits):
+    if not ORIENTATION.search(question):
+        return None
+    selections = list(ORDINAL_GROUP.finditer(question.casefold().replace("ё", "е")))
+    if len(selections) != 1:
+        return None
+    selection, = selections
+    ordinal = selection["ordinal"].lower()
+    position = int(ordinal[:-1]) if ordinal[-1] in "-–" else ORDINALS[ordinal]
+    label = _terms(selection["label"])
+    query_terms = _terms(question) - label
+    choices = {}
+    for hit in hits:
+        for match in ORIENTATION_STATEMENT.finditer(hit["text"]):
+            quote = match[0]
+            if len(query_terms & _terms(quote)) < 3:
+                continue
+            groups = [group for group in ORIENTATION_GROUP.finditer(quote) if _terms(group["label"]) == label]
+            applicable = []
+            for group in groups:
+                numbers = [int(number) for number in re.findall(r"\d{1,2}", group["numbers"])]
+                members = numbers if "," in group["numbers"] else range(numbers[0], numbers[-1] + 1)
+                if position in members:
+                    applicable.append(group)
+            if len(groups) < 2 or len(applicable) != 1:
+                continue
+            if engine not in applicable_engines(MANUALS[hit["manual_id"]], quote, hit["pdf_page"]):
+                continue
+            first = hit["text"].count("\n", 0, match.start()) + 1
+            choices.setdefault(" ".join(quote.split()), hit | {
+                "quote": quote, "quoted_lines": [first, first + quote.count("\n")],
+            })
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
+def _installation_source(engine, question, hits):
+    prep = MATERIAL_REQUEST.search(question)
+    if not prep or not POSITION_QUESTION.search(question):
+        return None
+    surface = _terms(" ".join(SURFACE.findall(question[prep.end():])))
+    hardware = _terms(" ".join(SURFACE_PART.findall(question[prep.end():])))
+    if len(surface) != 1:
+        return None
+    query_terms = _terms(question)
+    choices = {}
+    for hit in hits:
+        text = hit["text"]
+        for block in INSTALLATION.finditer(text):
+            header = ENGINE.sub(" ", block["header"])
+            header = re.sub(r"\(\s*(?:для\s+)?двигател\w*\s*\)", " ", header, flags=re.I)
+            object_terms = _objects(header)
+            if len(object_terms) < 2 or not object_terms <= query_terms:
+                continue
+            for bullet in INSTALL_BULLET.finditer(block["steps"]):
+                quote = bullet["instruction"]
+                application = APPLICATION.search(quote)
+                if not application or not INSTALL_LOCATION.search(quote[:application.start()]):
+                    continue
+                applied = _terms(quote[application.end():])
+                if not (surface | hardware) < applied:
+                    continue
+                if re.search(r"\bперед\b", question[prep.end():], re.I) and not re.search(
+                    r"\b(?:предварительн\w*|перед)\b", quote, re.I,
+                ):
+                    continue
+                if engine not in applicable_engines(MANUALS[hit["manual_id"]], block[0], hit["pdf_page"]):
+                    continue
+                source_quote = block[0][:block.start("steps") - block.start() + bullet.end()].rstrip()
+                first = text.count("\n", 0, block.start()) + 1
+                choices.setdefault(" ".join(quote.split()), (quote, hit | {
+                    "quote": source_quote, "quoted_lines": [first, first + source_quote.count("\n")],
+                }))
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
+def _count(text):
+    match = ATTEMPT_COUNT.search(text)
+    if not match:
+        return None
+    value = match["count"].lower()
+    if value.isdecimal():
+        return int(value)
+    return next((number for number, prefix in enumerate(("одн", "дв", "тр", "четы", "пят", "шес"), 1)
+                 if value.startswith(prefix)), None)
+
+
+def _retry_source(engine, question, hits):
+    operation = REPEATED_OPERATION.search(question)
+    attempts = _count(question)
+    if not operation or not attempts or not RETRY_TIMING.search(question) or not re.search(r"\bчто\s+делать\b", question):
+        return None
+    equip = EQUIPMENT_MARKER.search(question)
+    if not equip and re.search(r"\b(?:без|с\s+помощью|при\s+использован)\w*\b", question, re.I):
+        return None
+    contexts = _terms(" ".join(CONTEXT.findall(question)))
+    choices = {}
+    for hit in hits:
+        section = hit.get("section", "")
+        if equip:
+            named = _terms(equip["name"])
+            if not named:
+                return None
+            special = bool(named <= _terms(section))
+            if equip["state"].lower() == "с" and not special:
+                continue
+            if equip["state"].lower() == "без" and (special or not any(
+                other["manual_id"] == hit["manual_id"] and other["pdf_page"] == hit["pdf_page"]
+                and named <= _terms(other.get("section", "")) for other in hits
+            )):
+                continue
+        for match in RETRY_PROCEDURE.finditer(hit["text"]):
+            quote = match[0]
+            repeated = REPEATED_OPERATION.search(quote)
+            if not repeated or _terms(repeated["operation"]) != _terms(operation["operation"]):
+                continue
+            if _count(quote) != attempts or contexts != _terms(" ".join(CONTEXT.findall(section + " " + quote))):
+                continue
+            if engine not in applicable_engines(MANUALS[hit["manual_id"]], quote, hit["pdf_page"]):
+                continue
+            first = hit["text"].count("\n", 0, match.start()) + 1
+            choices.setdefault(" ".join(quote.split()), hit | {
+                "quote": quote, "quoted_lines": [first, first + quote.count("\n")],
+            })
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
+def _torque_stages_source(engine, question, hits):
+    if not all(re.search(term, question, re.I) for term in (r"момент", r"затяж", r"предварительн", r"окончательн")):
+        return None
+    generic = _terms("крепление болты гайки винты резьбовое соединение")
+    query_terms = _terms(question)
+    context = _terms(" ".join(CONTEXT.findall(question)))
+    fasteners = set(re.findall(r"\b[мm]\s*(\d+)\b", question, re.I))
+    sequence = bool(re.search(r"\bначина\w*|\bпервым\b|\bпорядок\b", question, re.I))
+    choices = {}
+    for hit in hits:
+        for match in TORQUE_STAGES.finditer(hit["text"]):
+            part = _terms(match["object"]) - generic
+            if not part or not part <= query_terms:
+                continue
+            if sequence and not re.search(r"\bначина\w*|\bпервым\b", match["order"], re.I):
+                continue
+            if not all(TORQUE_VALUE.search(match[stage]) for stage in ("preliminary", "final")):
+                continue
+            quote = match[0]
+            if (context != _terms(" ".join(CONTEXT.findall(hit.get("section", "") + " " + quote)))
+                    or fasteners - set(re.findall(r"\b[мm]\s*(\d+)\b", quote, re.I))):
+                continue
+            if engine not in applicable_engines(MANUALS[hit["manual_id"]], quote, hit["pdf_page"]):
+                continue
+            first = hit["text"].count("\n", 0, match.start()) + 1
+            choices.setdefault(" ".join(quote.split()), hit | {
+                "quote": quote, "quoted_lines": [first, first + quote.count("\n")],
+            })
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
+def _procedure(source, *, rendered_quote=None):
+    quote = rendered_quote or source["quote"]
+    return {"kind": "evidence", "subject": "procedure", "text": f"Цитата из руководства. «{quote}»",
+            "evidence": [source]}
+
+
 def procedure_reply(engine, question, candidates):
-    if (not REQUEST.search(question) or CASE.search(question) or TRAVEL.search(question)
+    if (not (REQUEST.search(question) or RETRY_TIMING.search(question)) or CASE.search(question) or TRAVEL.search(question)
             or mentioned_engines(question) - {engine}):
         return None
     question = ENGINE.sub(" ", SHORT_ENGINE.sub(" ", question))
+    hits = [hit for hit in candidates if _applicable(hit, engine)]
+    if orientation := _orientation_source(engine, question, hits):
+        return _procedure(orientation, rendered_quote=" ".join(orientation["quote"].split()))
+    if installation := _installation_source(engine, question, hits):
+        quote, source = installation
+        return _procedure(source, rendered_quote=" ".join(quote.split()))
+    if retry := _retry_source(engine, question, hits):
+        return _procedure(retry, rendered_quote=" ".join(retry["quote"].split()))
+    if torque := _torque_stages_source(engine, question, hits):
+        return _procedure(torque, rendered_quote=" ".join(torque["quote"].split()))
     operations, objects = _operation(question), _objects(question)
     if len(operations) != 1 or not objects:
         return None
-    hits = [hit for hit in candidates if _applicable(hit, engine)]
     frequency = Counter(term for hit in hits for term in _objects(hit["text"]) & objects)
     # Two specific object terms suffice, as does one term unique to a small subset of hits.
     specificity = sum(1 + math.log((1 + len(hits)) / (1 + frequency[word])) for word in objects)
@@ -116,6 +332,4 @@ def procedure_reply(engine, question, candidates):
             })
     if len(choices) != 1:
         return None
-    source = next(iter(choices.values()))
-    return {"kind": "evidence", "subject": "procedure",
-            "text": f"Цитата из руководства. «{source['quote']}»", "evidence": [source]}
+    return _procedure(next(iter(choices.values())))

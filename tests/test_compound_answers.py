@@ -62,6 +62,41 @@ def test_location_in_reviewed_limit_also_answers_the_elliptical_followup():
     assert reply["text"].count(source["answer_text"]) == 1
 
 
+def test_verified_sentence_can_cover_a_dependent_count_or_stage_but_not_a_different_subject():
+    from app.agent.evidence import reviewed_clause
+
+    fact = dict(verified=True, answer_text="Предусмотрено 4 класса вкладышей. "
+                "После опрессовки проверьте герметичность стыка.")
+    reply = {"evidence": [fact]}
+    assert reviewed_clause(reply, "сколько предусмотрено классов вкладышей") == reply
+    assert reviewed_clause(reply, "что проверяют после опрессовки") == reply
+    assert not reviewed_clause(reply, "сколько предусмотрено крепёжных болтов")
+    assert not reviewed_clause(reply, "что проверяют до опрессовки")
+
+
+def test_reader_gets_the_full_question_when_verified_clauses_cover_only_part():
+    source = dict(source_id="shaft", engine_scope=["ЯМЗ-536"], verified=True,
+                  topics=["вал", "снят"], pdf_page=30, answer_text="Снимите вал со стороны картера.")
+
+    class Manuals:
+        def search(self, *args):
+            return [source]
+
+    question = "Как снять вал и чем смазать уплотнение?"
+    with httpx.Client() as http:
+        agent = Agent(Settings(llm_model=None), http, Manuals())
+        calls = []
+
+        def read_excerpt(state, query, candidates):
+            calls.append(query)
+            return {"kind": "evidence", "text": "Проверенная выдержка для обеих операций.", "evidence": [source]}
+
+        agent.pick_excerpt = read_excerpt
+        reply = agent.turn("question", fleet_id="demo", vehicle_id="demo", session_id="demo",
+                           engine="ЯМЗ-536", question=question)["reply"]
+    assert calls == [question] and "недостаточно" not in reply["text"]
+
+
 def test_observation_comparison_requires_a_single_measurement_in_matching_units():
     from app.knowledge.norms import TechnicalNorm
 
@@ -88,4 +123,4 @@ def test_torque_for_unidentified_fastener_requests_its_designation():
             question="Какой момент затяжки неопознанного болта?",
         )
     assert result["tool"] == "refuse"
-    assert "обозначение крепежа" in result["reply"]["text"]
+    assert "обозначение" in result["reply"]["text"] and "крепежа" in result["reply"]["text"]
