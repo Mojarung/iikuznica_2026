@@ -2,7 +2,7 @@ from datetime import datetime
 from itertools import takewhile
 
 
-def overview(connection, fleet_id):
+def overview(connection, fleet_id, vehicle_id=None):
     rows = connection.execute(
         """SELECT v.vehicle_id, v.profile, q.reason AS quarantine_reason, sessions.measurements, ticket.urgency
            FROM vehicles v
@@ -19,8 +19,8 @@ def overview(connection, fleet_id):
                ORDER BY CASE urgency WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END DESC,
                         updated_at DESC LIMIT 1
            ) ticket ON true
-           WHERE v.fleet_id = %s""",
-        (fleet_id,),
+           WHERE v.fleet_id = %s AND (%s::text IS NULL OR v.vehicle_id = %s)""",
+        (fleet_id, vehicle_id, vehicle_id),
     ).fetchall()
     vehicles = []
     counts = dict(normal=0, attention=0, quarantine=0)
@@ -56,9 +56,10 @@ def overview(connection, fleet_id):
 
 
 def vehicle_history(connection, fleet_id, vehicle_id):
-    vehicle = next((v for v in overview(connection, fleet_id)["vehicles"] if v["vehicle_id"] == vehicle_id), None)
-    if vehicle is None:
+    vehicles = overview(connection, fleet_id, vehicle_id)["vehicles"]
+    if not vehicles:
         return None
+    vehicle = vehicles[0]
     sessions = connection.execute(
         """SELECT fixture FROM vehicle_sessions WHERE fleet_id = %s AND vehicle_id = %s
            ORDER BY checked_at DESC, session_id""", (fleet_id, vehicle_id),

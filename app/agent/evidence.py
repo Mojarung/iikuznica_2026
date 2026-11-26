@@ -1,6 +1,8 @@
 import re
 from unicodedata import normalize
 
+from pydantic import BaseModel, Field
+
 
 NO_EVIDENCE = (
     "В применимых руководствах не найдено достаточного основания для ответа. "
@@ -9,7 +11,8 @@ NO_EVIDENCE = (
 
 TRAVEL = re.compile(
     r"перег(?:он|нат|н[ая])|доехать|самоход|своим ходом|выпуск.{0,12}лини|"
-    r"можно\s+(?:ли\s+)?(?:ездить|ехать|выезжать)", re.I,
+    r"можно\s+(?:ли\s+)?(?:ездить|ехать|выезжать|выехать)|"
+    r"выпустить\s+(?:машину\s+)?(?:на\s+линию|в\s+рейс)", re.I,
 )
 ENGINE = re.compile(
     r"\b(ямз|yamz|змз|zmz)\s*[-‐‑‒–—−]?\s*"
@@ -17,6 +20,12 @@ ENGINE = re.compile(
     re.I,
 )
 ENGINE_BRANDS = {"ямз": "ЯМЗ", "yamz": "ЯМЗ", "змз": "ЗМЗ", "zmz": "ЗМЗ"}
+SHORT_ENGINE = re.compile(
+    r"\b(?:на|для|у|двигател\w*|мотор\w*)\s+"
+    r"(236(?:[мm]2)?|238(?:[мm]2)?|536|4090[45]?(?:[.,]10)?|5234(?:[.,]10)?)"
+    r"(?:[-‐–](?:м|й|го|му))?(?![\w.,-])",
+    re.I,
+)
 VALVE = re.compile(r"\bклапан\w*\b", re.I)
 CLEARANCE = re.compile(r"\b(?:зазор\w*|регулир\w*|отрегулир\w*)\b", re.I)
 OTHER_TOPIC = re.compile(
@@ -29,12 +38,58 @@ TEMPERATURE_FOLLOW_UP = re.compile(
     r"\s*[?.!]*$", re.I,
 )
 VALVE_CLEARANCE = "valve_clearance"
+MEASUREMENT = re.compile(
+    r"температур|давлен|зазор|момент\s+затяж|диамет|масса|напряжени|частот|расстояни|размер|"
+    r"минимальн|максимальн|сколько|числ|уровен|октан", re.I,
+)
+QUANTITY = re.compile(
+    r"\d\s*(?:°\s*[CcСс]|мм\b|см\b|кПа\b|МПа\b|бар\b|кг\b|В\b|"
+    r"Н\s*[·⋅*]?\s*м\b|мин\b|об/мин\b|%)", re.I,
+)
+
+
+class ReferenceChoice(BaseModel):
+    passage: int = Field(ge=0, le=5, description="Номер выдержки, 0 при отсутствии ответа")
+    start_line: int = Field(default=0, ge=0, description="Первая строка включительно, счёт с единицы")
+    end_line: int = Field(default=0, ge=0, description="Последняя строка включительно")
 
 
 def mentioned_engines(question: str) -> set[str]:
-    return {
+    text = normalize("NFKC", question)
+    named = {
         f"{ENGINE_BRANDS[brand.casefold()]}-{''.join(model.upper().split()).replace('M', 'М').replace(',', '.')}"
-        for brand, model in ENGINE.findall(normalize("NFKC", question))
+        for brand, model in ENGINE.findall(text)
+    }
+    for short in SHORT_ENGINE.findall(text):
+        model = short.upper().replace("M", "М").replace(",", ".")
+        brand = "ЗМЗ" if model.startswith(("4090", "5234")) else "ЯМЗ"
+        named.add(f"{brand}-{model}")
+    return named
+
+
+def cited_excerpt(engine: str, question: str, choices: list[dict], choice: ReferenceChoice) -> dict | None:
+    from app.knowledge.retrieve import lexical_terms
+
+    if choice is None or not 1 <= choice.passage <= len(choices):
+        return None
+    evidence = choices[choice.passage - 1]
+    lines = evidence["text"].splitlines()
+    if not (1 <= choice.start_line <= choice.end_line <= len(lines)
+            and choice.end_line - choice.start_line < 9):
+        return None
+    excerpt = "\n".join(lines[choice.start_line - 1:choice.end_line]).strip()
+    if not 25 <= len(excerpt) <= 950 or mentioned_engines(excerpt) - {engine}:
+        return None
+    terms = set(lexical_terms(question))
+    matched = terms.intersection(lexical_terms(excerpt))
+    if len(matched) < max(2, (len(terms) + 2) // 3):
+        return None
+    # Numeric rows need reviewed applicability and measurement conditions. Verbatim prose can be quoted.
+    if QUANTITY.search(excerpt) or (MEASUREMENT.search(question) and re.search(r"\d", excerpt)):
+        return None
+    return {
+        "kind": "evidence", "text": f"Цитата из руководства. «{excerpt}»",
+        "evidence": [evidence | {"quote": excerpt, "quoted_lines": [choice.start_line, choice.end_line]}],
     }
 
 

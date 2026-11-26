@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse, Response
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StringConstraints
 
+from app.agent.evidence import mentioned_engines
 from app.api.dependencies import Profile, database, profile
 from app.integrations.ml import DiagnosisError
 from app.tickets import service
@@ -66,19 +67,27 @@ def create_dialog(selection: Selection, user: Profile = Depends(profile), conn=D
 
 
 @router.get("/{dialog_id}")
-def read_dialog(dialog_id: UUID, user: Profile = Depends(profile), conn=Depends(database)):
+def read_dialog(
+    dialog_id: UUID, request: Request, tasks: BackgroundTasks,
+    user: Profile = Depends(profile), conn=Depends(database),
+):
     row = get_dialog(conn, user, dialog_id)
     if row["pending"]:
+        recover = row["pending_step"] == "automatic"
+        messages = [] if recover else [
+            assistant_message({"kind": "error", "text": "Запрос прервался. Задайте вопрос повторно."})
+        ]
         stale = conn.execute(
-            """UPDATE dialogs SET pending = false, version = version + 1, updated_at = now(),
-                   messages = messages || %s
+            """UPDATE dialogs SET pending = %s, pending_step = %s, version = version + 1,
+                   updated_at = now(), messages = messages || %s
                WHERE dialog_id = %s AND version = %s AND pending
                  AND updated_at < now() - interval '35 seconds'
                RETURNING *""",
-            (Jsonb([assistant_message({"kind": "error", "text":
-                                      "Поиск прервался. Задайте вопрос повторно."})]),
-             dialog_id, row["version"]),
+            (recover, "automatic" if recover else None, Jsonb(messages), dialog_id, row["version"]),
         ).fetchone()
+        if stale and recover:
+            tasks.add_task(automatic_evidence, request.app, stale | {"engine": row["engine"]},
+                           request.state.trace_id)
         row = stale or row
     return dialog_response(conn, row)
 
@@ -92,14 +101,18 @@ def begin_turn(pool, user, dialog_id, version):
         row = get_dialog(conn, user, dialog_id, locked=True)
         if row["version"] != version or row["pending"]:
             raise HTTPException(409, "Диалог обновился. Откройте актуальную версию.")
-        conn.execute("UPDATE dialogs SET pending = true, updated_at = now() WHERE dialog_id = %s", (dialog_id,))
+        conn.execute(
+            "UPDATE dialogs SET pending = true, pending_step = 'turn', updated_at = now() WHERE dialog_id = %s",
+            (dialog_id,),
+        )
         return row
 
 
 def release_turn(pool, row):
     with pool.connection() as conn:
         conn.execute(
-            "UPDATE dialogs SET pending = false, updated_at = now() WHERE dialog_id = %s AND version = %s",
+            """UPDATE dialogs SET pending = false, pending_step = NULL, updated_at = now()
+               WHERE dialog_id = %s AND version = %s""",
             (row["dialog_id"], row["version"]),
         )
 
@@ -121,9 +134,10 @@ def run_graph(app, row, intent, trace_id, **updates):
 def save_turn(conn, row, messages, diagnosis, pending=False):
     updated = conn.execute(
         """UPDATE dialogs SET version = version + 1, messages = messages || %s, diagnosis = %s,
-                  pending = %s, updated_at = now()
+                  pending = %s, pending_step = %s, updated_at = now()
            WHERE dialog_id = %s AND version = %s AND pending RETURNING *""",
-        (Jsonb(messages), Jsonb(diagnosis) if diagnosis else None, pending, row["dialog_id"], row["version"]),
+        (Jsonb(messages), Jsonb(diagnosis) if diagnosis else None, pending,
+         "automatic" if pending else None, row["dialog_id"], row["version"]),
     ).fetchone()
     if updated is None:
         raise HTTPException(409, "Диалог обновился. Откройте актуальную версию.")
@@ -162,11 +176,17 @@ def prepare_draft(conn, row):
     )
 
 
-COMPARE = re.compile(r"сравни|истори[яюи]|динамик|предыдущ", re.I)
+COMPARE = re.compile(
+    r"^(?:сравни(?:\s+(?:результаты|оценки|эту\s+проверку))?\s+с\s+(?:предыдущ|s-\d)|"
+    r"(?:покажи\s+)?(?:историю|история|динамику|динамика)\s+(?:машины|проверок|диагностики|замеров)|"
+    r"как\s+изменилась\s+оценка)", re.I,
+)
+SESSION_CODE = re.compile(r"\bS-\d+\b", re.I)
 
 
 def history_reply(conn, row, question):
-    if not COMPARE.search(question) or not row["diagnosis"]:
+    if (not COMPARE.search(question) or not row["diagnosis"]
+            or mentioned_engines(question) - {row["engine"]}):
         return None
     result = row["diagnosis"]
     previous = conn.execute(
@@ -176,7 +196,10 @@ def history_reply(conn, row, question):
         (row["fleet_id"], row["vehicle_id"], row["checked_at"]),
     ).fetchone()
     earlier = previous["fixture"] if previous else None
-    if (not earlier or earlier["model_version"] != result["model_version"]
+    other = SESSION_CODE.search(question)
+    if earlier and other and earlier["session_id"] != other.group().upper():
+        text = f"Ближайшая предыдущая проверка — {earlier['session_id']}. Выберите нужную пару в истории."
+    elif (not earlier or earlier["model_version"] != result["model_version"]
             or earlier["anomaly_score"] is None or result["anomaly_score"] is None):
         text = "Для сравнения нужны два соседних годных замера одной версии модели."
     else:
