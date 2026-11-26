@@ -12,7 +12,7 @@ from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, TRAVEL, VALVE_CLEARANCE, ReferenceChoice, cited_excerpt,
     make_reply, make_verdict, mentioned_engines,
 )
-from app.agent.tools import TOOLS
+from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
@@ -124,18 +124,26 @@ class Agent:
         if not self.model_slots.acquire(blocking=False):
             return {"model_status": "overloaded"}
         try:
+            instruction = (
+                "Выбери один инструмент. search_manuals — справка по руководству; "
+                "diagnose — запустить диагностику; prepare_ticket — создать черновик заявки."
+            )
+            if self.settings.llm_api_key:
+                instruction += f" Для диагностики выбраны {state['vehicle_id']} и {state['session_id']}."
             message = self.selector.invoke([
-                ("system", "Выбери ровно один инструмент. Справка по узлу и нормам → search_manuals. "
-                           "Явный запрос на получение результата акустической проверки → diagnose. "
-                           "Явный запрос на черновик → prepare_ticket. Используй только переданные ID. "
-                           "Не добавляй чисел или условий в формулировку поиска. "
-                           f"Выбраны {state['vehicle_id']} и {state['session_id']}"),
+                ("system", instruction),
                 ("human", state["question"]),
             ])
+            raw = message.get("raw") if isinstance(message, dict) else message
             log.info(
                 "model_route trace_id=%s usage=%s", state.get("trace_id"),
-                getattr(message, "usage_metadata", None),
+                getattr(raw, "usage_metadata", None),
             )
+            if isinstance(message, dict):
+                choice = message.get("parsed")
+                if isinstance(choice, RouteChoice) and choice.tool == requested:
+                    return {"tool": choice.tool, "model_status": "ok", "search_question": state["question"]}
+                return {"model_status": "invalid"}
             if len(message.tool_calls) != 1:
                 return {"model_status": "invalid"}
             call = message.tool_calls[0]
@@ -237,7 +245,7 @@ class Agent:
         return {"reply": {"kind": "ticket", "text": "Подготовка черновика дефектовки."}}
 
 
-def build_model(settings, timeout=6):
+def build_model(settings, timeout=6, max_predictions=100):
     if not settings.llm_model:
         return None
     if not settings.llm_api_key:
@@ -245,7 +253,7 @@ def build_model(settings, timeout=6):
 
         model = ChatOllama(
             model=settings.llm_model, base_url=settings.llm_base_url or "http://localhost:11434",
-            temperature=0, reasoning=False, num_ctx=4096, num_predict=100,
+            temperature=0, reasoning=False, num_ctx=4096, num_predict=max_predictions,
             client_kwargs={"timeout": timeout},
         )
     else:
@@ -259,5 +267,9 @@ def build_model(settings, timeout=6):
 
 
 def build_selector(settings):
-    model = build_model(settings)
-    return model.bind_tools(list(TOOLS), stream=False) if model else None
+    model = build_model(settings, max_predictions=25)
+    if model is None:
+        return None
+    if settings.llm_api_key:
+        return model.bind_tools(list(TOOLS), stream=False)
+    return model.with_structured_output(RouteChoice, include_raw=True).bind(stream=False)
