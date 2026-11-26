@@ -7,11 +7,21 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agent.evidence import NO_EVIDENCE, TRAVEL, make_reply, make_verdict
+from app.agent.evidence import (
+    NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, TRAVEL, VALVE_CLEARANCE, make_reply, make_verdict, mentioned_engines,
+)
 from app.agent.tools import TOOLS
 from app.integrations.ml import diagnose
 
 log = logging.getLogger(__name__)
+TICKET_REQUEST = re.compile(
+    r"^(?:пожалуйста[, ]+|можно\s+)?(?:создай|создать|подготовь|подготовить|оформи|оформить|"
+    r"сделай|сделать|составь|составить)\s+(?:мне\s+)?(?:черновик|заявку)\b", re.I,
+)
+DIAGNOSIS_REQUEST = re.compile(
+    r"\b(?:проведи|запусти|повтори|получи|покажи|провести|повторить)\s+(?:результат\s+)?диагностик", re.I,
+)
+VALVE_QUERY = "Проверка и регулировка теплового зазора клапанов"
 
 
 class Turn(TypedDict, total=False):
@@ -22,6 +32,7 @@ class Turn(TypedDict, total=False):
     session_id: str
     engine: str
     question: str
+    previous_subject: str | None
     diagnosis: dict | None
     tool: str
     search_question: str
@@ -64,6 +75,13 @@ class Agent:
         if state["intent"] in fixed:
             return {"tool": fixed[state["intent"]]}
         question = state["question"].strip()
+        conflicting = sorted(mentioned_engines(question) - {state["engine"]})
+        if conflicting:
+            return {"tool": "refuse", "reply": {
+                "kind": "evidence", "evidence": [],
+                "text": f"Выбран двигатель {state['engine']}, в вопросе указан "
+                        f"{', '.join(conflicting)}. Для норм другого двигателя выберите соответствующую машину.",
+            }}
         if TRAVEL.search(question):
             return {
                 "tool": "refuse",
@@ -73,16 +91,24 @@ class Agent:
                             "Передайте решение ответственному механику и запланируйте дефектовку.",
                 },
             }
-        selection = self.choose_with_model(state) if self.selector else {"model_status": "disabled"}
+        if TEMPERATURE_FOLLOW_UP.fullmatch(question):
+            if state.get("previous_subject") == VALVE_CLEARANCE:
+                return {"tool": "search_manuals", "search_question": f"{VALVE_QUERY}. {question}"}
+            return {"tool": "refuse", "reply": {
+                "kind": "evidence", "evidence": [],
+                "text": "Уточните, для какого узла и какой проверки нужна температура.",
+            }}
+        requested = "search_manuals"
+        if TICKET_REQUEST.search(question):
+            requested = "prepare_ticket"
+        elif DIAGNOSIS_REQUEST.search(question):
+            requested = "diagnose"
+        selection = self.choose_with_model(state, requested) if self.selector else {"model_status": "disabled"}
         if "tool" in selection:
             return selection
-        if re.match(r"^(?:созда[йть]|подготов[ьить]|оформи[ть]*)\s+(?:мне\s+)?(?:черновик|заявку)", question, re.I):
-            return {**selection, "tool": "prepare_ticket"}
-        if re.search(r"(?:проведи|запусти|повтори|получи)\s+(?:результат\s+)?диагностик", question, re.I):
-            return {**selection, "tool": "diagnose"}
-        return {**selection, "tool": "search_manuals", "search_question": question}
+        return {**selection, "tool": requested, "search_question": question}
 
-    def choose_with_model(self, state: Turn) -> dict:
+    def choose_with_model(self, state: Turn, requested: str) -> dict:
         if not self.model_slots.acquire(blocking=False):
             return {"model_status": "overloaded"}
         try:
@@ -102,6 +128,8 @@ class Agent:
                 return {"model_status": "invalid"}
             call = message.tool_calls[0]
             tool_name, args = call["name"], call["args"]
+            if tool_name != requested:
+                return {"model_status": "invalid"}
             if tool_name == "diagnose" and (args.get("vehicle_id"), args.get("session_id")) == (
                 state["vehicle_id"], state["session_id"],
             ):
@@ -130,7 +158,7 @@ class Agent:
         automatic = state["intent"] == "automatic"
         diagnosis = state.get("diagnosis") or {}
         if automatic and diagnosis.get("anomaly_type") == "F01":
-            question = "Проверка и регулировка теплового зазора клапанов"
+            question = VALVE_QUERY
         elif automatic:
             question = " ".join(filter(None, (diagnosis.get("anomaly_title"), diagnosis.get("description"))))
         else:
@@ -140,7 +168,8 @@ class Agent:
             candidates = self.knowledge.search(state["fleet_id"], state["engine"], question)
         except Exception as exc:
             log.warning("manual_search_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
-            candidates = []
+            return {"reply": {"kind": "error", "evidence": [],
+                              "text": "Поиск по руководствам сейчас недоступен. Повторите вопрос позже."}}
         log.info("search_complete trace_id=%s seconds=%.4f hits=%d", state.get("trace_id"),
                  perf_counter() - start, len(candidates))
         reply = make_reply(state["engine"], candidates, question, automatic)

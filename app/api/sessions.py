@@ -107,10 +107,12 @@ def release_turn(pool, row):
 def run_graph(app, row, intent, trace_id, **updates):
     from uuid import uuid4
 
+    previous = row["messages"][-1] if row["messages"] else {}
     return app.state.agent.turn(
         intent,
         thread_id=f"{row['dialog_id']}:{row['version']}:{uuid4().hex}",
         trace_id=trace_id,
+        previous_subject=previous.get("subject") if previous.get("role") == "assistant" else None,
         **{key: row[key] for key in ("fleet_id", "owner", "vehicle_id", "session_id", "engine", "diagnosis") if key not in updates},
         **updates,
     )
@@ -142,8 +144,13 @@ def prepare_draft(conn, row):
     diagnosis = row["diagnosis"] or {}
     if diagnosis.get("status") != "anomaly":
         raise HTTPException(422, "Для черновика нужна аномалия в результате текущей проверки.")
+    current_evidence = []
+    for message in reversed(row["messages"]):
+        if message.get("kind") == "verdict":
+            break
+        current_evidence.extend(message.get("evidence", []))
     evidence = {
-        item["source_id"]: item for message in row["messages"] for item in message.get("evidence", [])
+        item["source_id"]: item for item in current_evidence
         if item.get("verified") and row["engine"] in item.get("engine_scope", [])
         and item.get("answer_text") and item.get("fault_code") == diagnosis["anomaly_type"]
     }
