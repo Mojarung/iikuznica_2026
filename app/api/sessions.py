@@ -1,0 +1,255 @@
+import logging
+import re
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, Response
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field, StringConstraints
+
+from app.api.dependencies import Profile, database, profile
+from app.integrations.ml import DiagnosisError
+from app.tickets import service
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/dialogs")
+
+
+class Selection(BaseModel):
+    vehicle_id: str = Field(min_length=1, max_length=32)
+    session_id: str = Field(min_length=1, max_length=32)
+
+
+class Version(BaseModel):
+    version: int = Field(ge=1)
+
+
+class Question(Version):
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+def get_dialog(conn, user: Profile, dialog_id: UUID, *, locked=False):
+    query = """SELECT d.*, v.profile->>'engine_model' AS engine,
+                      s.checked_at
+               FROM dialogs d
+               JOIN vehicles v USING (fleet_id, vehicle_id)
+               JOIN vehicle_sessions s USING (fleet_id, vehicle_id, session_id)
+               WHERE dialog_id = %s AND fleet_id = %s AND owner = %s"""
+    if locked:
+        query += " FOR UPDATE OF d"
+    row = conn.execute(query, (dialog_id, user.fleet_id, user.owner)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Диалог не найден.")
+    return row
+
+
+def dialog_response(conn, row: dict):
+    ticket = service.get(conn, row["fleet_id"], row["vehicle_id"], row["session_id"])
+    return {key: row[key] for key in (
+        "dialog_id", "version", "vehicle_id", "session_id", "messages", "diagnosis", "pending",
+    )} | {"ticket": ticket}
+
+
+@router.post("", status_code=201)
+def create_dialog(selection: Selection, user: Profile = Depends(profile), conn=Depends(database)):
+    row = conn.execute(
+        """INSERT INTO dialogs (dialog_id, fleet_id, owner, vehicle_id, session_id)
+           SELECT gen_random_uuid(), fleet_id, %s, vehicle_id, session_id FROM vehicle_sessions
+           WHERE fleet_id = %s AND vehicle_id = %s AND session_id = %s
+           RETURNING *""",
+        (user.owner, user.fleet_id, selection.vehicle_id, selection.session_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Проверка не принадлежит выбранной машине.")
+    return dialog_response(conn, row)
+
+
+@router.get("/{dialog_id}")
+def read_dialog(dialog_id: UUID, user: Profile = Depends(profile), conn=Depends(database)):
+    row = get_dialog(conn, user, dialog_id)
+    if row["pending"]:
+        stale = conn.execute(
+            """UPDATE dialogs SET pending = false, version = version + 1, updated_at = now(),
+                   messages = messages || %s
+               WHERE dialog_id = %s AND version = %s AND pending
+                 AND updated_at < now() - interval '35 seconds'
+               RETURNING *""",
+            (Jsonb([assistant_message({"kind": "error", "text":
+                                      "Поиск прервался. Задайте вопрос повторно."})]),
+             dialog_id, row["version"]),
+        ).fetchone()
+        row = stale or row
+    return dialog_response(conn, row)
+
+
+def assistant_message(reply: dict) -> dict:
+    return {"role": "assistant", **reply}
+
+
+def begin_turn(pool, user, dialog_id, version):
+    with pool.connection() as conn, conn.transaction():
+        row = get_dialog(conn, user, dialog_id, locked=True)
+        if row["version"] != version or row["pending"]:
+            raise HTTPException(409, "Диалог обновился. Откройте актуальную версию.")
+        conn.execute("UPDATE dialogs SET pending = true, updated_at = now() WHERE dialog_id = %s", (dialog_id,))
+        return row
+
+
+def release_turn(pool, row):
+    with pool.connection() as conn:
+        conn.execute(
+            "UPDATE dialogs SET pending = false, updated_at = now() WHERE dialog_id = %s AND version = %s",
+            (row["dialog_id"], row["version"]),
+        )
+
+
+def run_graph(app, row, intent, trace_id, **updates):
+    from uuid import uuid4
+
+    return app.state.agent.turn(
+        intent,
+        thread_id=f"{row['dialog_id']}:{row['version']}:{uuid4().hex}",
+        trace_id=trace_id,
+        **{key: row[key] for key in ("fleet_id", "owner", "vehicle_id", "session_id", "engine", "diagnosis") if key not in updates},
+        **updates,
+    )
+
+
+def save_turn(conn, row, messages, diagnosis, pending=False):
+    updated = conn.execute(
+        """UPDATE dialogs SET version = version + 1, messages = messages || %s, diagnosis = %s,
+                  pending = %s, updated_at = now()
+           WHERE dialog_id = %s AND version = %s AND pending RETURNING *""",
+        (Jsonb(messages), Jsonb(diagnosis) if diagnosis else None, pending, row["dialog_id"], row["version"]),
+    ).fetchone()
+    if updated is None:
+        raise HTTPException(409, "Диалог обновился. Откройте актуальную версию.")
+    return updated
+
+
+def automatic_evidence(app, row, trace_id):
+    try:
+        reply = run_graph(app, row, "automatic", trace_id)["reply"]
+        with app.state.pool.connection() as conn:
+            save_turn(conn, row, [assistant_message(reply)], row["diagnosis"])
+    except Exception as exc:
+        log.warning("automatic_evidence_failed trace_id=%s error=%s", trace_id, type(exc).__name__)
+        release_turn(app.state.pool, row)
+
+
+def prepare_draft(conn, row):
+    diagnosis = row["diagnosis"] or {}
+    if diagnosis.get("status") != "anomaly":
+        raise HTTPException(422, "Для черновика нужна аномалия в результате текущей проверки.")
+    evidence = {
+        item["source_id"]: item for message in row["messages"] for item in message.get("evidence", [])
+        if item.get("verified") and row["engine"] in item.get("engine_scope", [])
+        and item.get("answer_text") and item.get("fault_code") == diagnosis["anomaly_type"]
+    }
+    return service.prepare(
+        conn, row["fleet_id"], row["vehicle_id"], row["session_id"], diagnosis["anomaly_type"],
+        list(evidence.values()),
+        conclusion=f"По записи предполагается неисправность узла: {diagnosis['anomaly_title']}. Нужна дефектовка.",
+        operations=[item["answer_text"] for item in evidence.values()],
+    )
+
+
+COMPARE = re.compile(r"сравни|истори[яюи]|динамик|предыдущ", re.I)
+
+
+def history_reply(conn, row, question):
+    if not COMPARE.search(question) or not row["diagnosis"]:
+        return None
+    result = row["diagnosis"]
+    previous = conn.execute(
+        """SELECT fixture FROM vehicle_sessions
+           WHERE fleet_id = %s AND vehicle_id = %s AND checked_at < %s
+           ORDER BY checked_at DESC LIMIT 1""",
+        (row["fleet_id"], row["vehicle_id"], row["checked_at"]),
+    ).fetchone()
+    earlier = previous["fixture"] if previous else None
+    if (not earlier or earlier["model_version"] != result["model_version"]
+            or earlier["anomaly_score"] is None or result["anomaly_score"] is None):
+        text = "Для сравнения нужны два соседних годных замера одной версии модели."
+    else:
+        old, new = (f"{value:.2f}".replace(".", ",") for value in (earlier["anomaly_score"], result["anomaly_score"]))
+        text = f"Оценка отклонения модели по {earlier['session_id']} — {old}, по {row['session_id']} — {new}."
+        if "warning" in {earlier["signal_quality"], result["signal_quality"]}:
+            text += " В одном из замеров есть помехи."
+    return {"kind": "history", "text": text}
+
+
+@router.post("/{dialog_id}/diagnose")
+@router.post("/{dialog_id}/messages")
+def run_turn(
+    dialog_id: UUID, body: Version | Question, request: Request, tasks: BackgroundTasks,
+    user: Profile = Depends(profile),
+):
+    app = request.app
+    trace_id = request.state.trace_id
+    is_question = request.url.path.endswith("/messages")
+    if is_question and not isinstance(body, Question):
+        raise HTTPException(422, "Введите вопрос.")
+    if not is_question and isinstance(body, Question):
+        raise HTTPException(422, "Кнопка диагностики принимает версию диалога.")
+    row = begin_turn(app.state.pool, user, dialog_id, body.version)
+    try:
+        messages = [{"role": "user", "text": body.question}] if is_question else []
+        history = None
+        if is_question:
+            with app.state.pool.connection() as conn:
+                history = history_reply(conn, row, body.question)
+        if history:
+            result = {"reply": history, "tool": "history"}
+        else:
+            intent = "question" if is_question else "diagnose"
+            result = run_graph(app, row, intent, trace_id, **({"question": body.question} if is_question else {}))
+        diagnosis = result.get("diagnosis", row["diagnosis"])
+        pending = result["tool"] == "diagnose" and diagnosis["status"] == "anomaly"
+        reply = result["reply"]
+        if result.get("model_status"):
+            reply = reply | {"model_status": result["model_status"]}
+        messages.append(assistant_message(reply))
+        with app.state.pool.connection() as conn, conn.transaction():
+            if result["tool"] == "prepare_ticket":
+                try:
+                    prepare_draft(conn, row)
+                except HTTPException as exc:
+                    messages[-1] = assistant_message({"kind": "ticket", "text": exc.detail})
+            updated = save_turn(conn, row, messages, diagnosis, pending)
+            response = dialog_response(conn, updated)
+        if pending:
+            tasks.add_task(automatic_evidence, app, updated | {"engine": row["engine"]}, trace_id)
+        return response
+    except DiagnosisError as exc:
+        release_turn(app.state.pool, row)
+        raise HTTPException(exc.status, str(exc)) from exc
+    except Exception:
+        release_turn(app.state.pool, row)
+        raise
+
+
+@router.get("/{dialog_id}/sources/{source_id}/{representation}")
+def source(
+    dialog_id: UUID, source_id: str, representation: str, request: Request,
+    user: Profile = Depends(profile),
+):
+    with request.app.state.pool.connection() as conn:
+        row = get_dialog(conn, user, dialog_id)
+        issued = any(
+            item["source_id"] == source_id and row["engine"] in item["engine_scope"]
+            for message in row["messages"] for item in message.get("evidence", [])
+        )
+    if not issued or representation not in {"page", "pdf"}:
+        raise HTTPException(404, "Основание не найдено в этом диалоге.")
+    knowledge = request.app.state.knowledge
+    if representation == "page":
+        image = knowledge.render(row["fleet_id"], row["engine"], source_id)
+        if image is not None:
+            return Response(image, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+    else:
+        original = knowledge.original(row["fleet_id"], row["engine"], source_id)
+        if original is not None:
+            return FileResponse(original, media_type="application/pdf", headers={"Cache-Control": "private, no-store"})
+    raise HTTPException(404, "Редакция источника недоступна.")
