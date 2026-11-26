@@ -27,6 +27,33 @@ def test_one_complete_step_preserves_literal_lines_and_method():
     assert STEP in result["text"]
 
 
+def test_periodic_service_uses_both_inclusion_and_replacement_trigger():
+    text = ("ТРЕТЬЕ ТЕХНИЧЕСКОЕ ОБСЛУЖИВАНИЕ\n(ТО-3)\n"
+            "1. Выполнить все операции ТО-1.\n2. Заменить уплотнение кожуха. "
+            "При течи масла уплотнение требуется заменять не дожидаясь очередного обслуживания.\n"
+            "3. Проверить герметичность соединений.")
+    question = "Какое событие требует заменить уплотнение кожуха досрочно и входит ли весь перечень ТО-1 в ТО-3?"
+    reply = procedure_reply(ENGINE, question, [hit(text)])
+    source, = reply["evidence"]
+    assert source["quote"] == text.rsplit("\n", 1)[0]
+    assert "При течи масла" in reply["text"] and "Выполнить все операции ТО-1" in reply["text"]
+    assert procedure_reply(ENGINE, question.replace("кожуха", "насоса"), [hit(text)]) is None
+    assert procedure_reply(ENGINE, question.replace("ТО-1", "ТО-4"), [hit(text)]) is None
+
+
+def test_centering_uses_pin_count_and_size_from_the_same_hand_fastening_step():
+    text = ("3 Установить корпус насоса (1) на плиту, центрируя его по трём штифтам\n"
+            "(4) диаметром 8 мм, ввернув 6 болтов M10-6gx35-8.8 в отверстия предварительно от руки.\n"
+            "Действительно: Все 536-20-050020-110\nСтраница 3\nРуководство по ремонту\nЯМЗ-536, ЯМЗ-5361")
+    question = "Как центрируют корпус насоса на плите, какой диаметр и число штифтов и как вворачивают крепёж?"
+    reply = procedure_reply(ENGINE, question, [hit(text)])
+    proof, = reply["evidence"]
+    assert proof["quoted_lines"] == [1, 2] and proof["quote"] == "\n".join(text.splitlines()[:2])
+    assert "по трём штифтам" in reply["text"] and "диаметром 8 мм" in reply["text"]
+    assert procedure_reply(ENGINE, question.replace("плите", "фланце"), [hit(text)]) is None
+    assert procedure_reply(ENGINE, question, [hit(text.replace("ЯМЗ-536, ", ""))]) is None
+
+
 @pytest.mark.parametrize("question", [
     "На моей машине чем проверить исправность генератора?",
     "При подозрении на неисправность чем проверить исправность генератора?",
