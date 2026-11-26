@@ -92,3 +92,18 @@ a { color:var(--accent); } :focus-visible { outline:2px solid var(--accent); out
 @supports (position-area:bottom span-left) {
   .role-menu { position-anchor:--role-control; position-area:bottom span-left; inset:auto; justify-self:end; margin-top:5px; }
 }
+.role-avatar { background:transparent; }
+.role-avatar img,.role-menu img { width:28px; height:28px; object-fit:contain; }
+.role-menu button { display:grid; grid-template-columns:30px 1fr 16px; align-items:center; gap:10px; min-height:46px; }
+.role-menu button[aria-pressed=true] { background:var(--tint); }
+@media(prefers-reduced-motion:no-preference){
+  .manual-page,.garage:not([hidden]) { animation:manual-arrive .32s cubic-bezier(.2,.7,.2,1) both; }
+  .manual-page .source-context,.manual-page .page-image { animation:manual-arrive .32s .05s backwards; }
+  @keyframes manual-arrive { from { opacity:.35; transform:translateY(10px); } to { opacity:1; transform:none; } }
+}
+@media(max-width:700px){
+  .garage-nav.ui-tabs { inset:auto 12px max(5px,env(safe-area-inset-bottom)); margin:auto; width:min(calc(100% - 24px),400px); padding:4px; border:1px solid var(--line); border-radius:22px; background:var(--surface); box-shadow:0 3px 14px #29394816; isolation:isolate; }
+  .garage-nav .ui-tab { flex-direction:row; gap:8px; min-height:44px; font-size:.88rem; font-weight:550; }
+  .garage-nav.ui-tabs::after { z-index:-1; left:4px; top:4px; bottom:4px; width:calc(50% - 4px); height:auto; border-radius:17px; background:var(--tint); }
+  .garage-nav .ui-icon { width:20px; height:20px; }
+}

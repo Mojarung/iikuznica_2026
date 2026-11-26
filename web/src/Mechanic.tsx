@@ -271,7 +271,7 @@ export function Mechanic({ profile, vehicles, selection }: {
       <div className="conversation-desk">
       <header className="thread-heading">
         <div><h1>Чат с механиком</h1><p><span>{context?.engine_model}</span> · {vehicleId} · {sessionId}</p></div>
-        <button className="machine-toggle" aria-expanded={showMachine} aria-controls="thread-machine" onClick={() => setShowMachine(!showMachine)}>Машина и проверка</button>
+        <button className="machine-toggle" aria-expanded={showMachine} aria-controls="thread-machine" onClick={() => setShowMachine(!showMachine)}><Icon name="fleet"/>{showMachine ? "Закрыть" : "Выбрать машину"}<Icon name="down"/></button>
       </header>
       <aside className={"thread-machine" + (showMachine ? " is-open" : "")} id="thread-machine">
         {context && <aside className="garage-poster" aria-label="Паспорт машины">
@@ -284,10 +284,10 @@ export function Mechanic({ profile, vehicles, selection }: {
           </div>
         </aside>}
         <section className="garage-controls" aria-labelledby="context-title">
-          <header><h2 id="context-title">Проверка</h2>{sessionId && <span>{sessionId}</span>}</header>
+          <header><h2 id="context-title">Выбор машины</h2>{sessionId && <span>{sessionId}</span>}</header>
           <label className="garage-field">Поиск машины
             <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)}
-              placeholder="Госномер или гаражный номер" disabled={locked}/>
+              placeholder="Введите номер" disabled={locked}/>
           </label>
           <div className="garage-field"><label htmlFor="vehicle-select">Машина</label>
             <select id="vehicle-select" value={vehicleId} disabled={locked || !vehicles.length} onChange={(event) => {
