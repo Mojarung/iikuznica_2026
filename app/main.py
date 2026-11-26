@@ -81,6 +81,26 @@ def create_app(settings=None, *, pool=None, knowledge=None, http=None) -> FastAP
             conn.execute("SELECT 1")
         return {"status": "ok"}
 
+    @app.get("/ready")
+    def ready():
+        with app.state.pool.connection() as conn:
+            corpus = conn.execute(
+                """SELECT v.version, v.expected_pages, count(p.pdf_page) AS checked_pages,
+                          COALESCE(sum(p.fragment_count), 0) AS expected_points
+                   FROM knowledge_versions v
+                   LEFT JOIN knowledge_pages p USING (version)
+                   WHERE v.active GROUP BY v.version"""
+            ).fetchone()
+        if not corpus or corpus["checked_pages"] != corpus["expected_pages"] or not corpus["expected_points"]:
+            return JSONResponse(status_code=503, content={"status": "index_pending"})
+        try:
+            points = app.state.knowledge.client.count(f"manuals_{corpus['version']}", exact=True).count
+        except Exception:
+            return JSONResponse(status_code=503, content={"status": "index_unavailable"})
+        if points != corpus["expected_points"]:
+            return JSONResponse(status_code=503, content={"status": "index_incomplete"})
+        return {"status": "ok", "corpus": corpus["version"], "pages": corpus["checked_pages"]}
+
     @app.get("/metrics", include_in_schema=False, response_class=PlainTextResponse)
     def prometheus():
         return metrics.export()
