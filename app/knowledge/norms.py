@@ -33,3 +33,19 @@ class TechnicalNorm:
         else:
             value = f"{self.minimum}–{self.maximum}"
         return f"{self.parameter} — {value.replace('.', ',')} {self.unit}. Условия — {self.condition}."
+
+    def compare_observation(self, question: str) -> str:
+        unit = re.escape(self.unit)
+        quantities = re.findall(rf"(?<![\d.,])([−-]?\d+(?:[.,]\d+)?)\s*{unit}\b", question, re.I)
+        if len(quantities) != 1:
+            return ""
+        raw = quantities[0]
+        if not re.search(rf"(?:получил(?:ось|ся|ась)?|показал[аио]?|измерено|намерил)\s+{re.escape(raw)}\s*{unit}\b",
+                         question, re.I):
+            return ""
+        value = Decimal(raw.replace("−", "-").replace(",", "."))
+        if self.maximum is not None and value > Decimal(self.maximum):
+            return f"Измеренные {raw} {self.unit} превышают верхний предел."
+        if self.minimum is not None and value < Decimal(self.minimum):
+            return f"Измеренные {raw} {self.unit} ниже нижнего предела."
+        return ""

@@ -1,0 +1,36 @@
+import httpx
+
+from app.agent.graph import Agent
+from app.config import Settings
+
+
+def test_each_subquestion_retrieves_and_cites_its_own_reviewed_passage():
+    first = dict(source_id="filter", engine_scope=["ЯМЗ-536"], verified=True,
+                 topics=["фильтр", "замен"], answer_text="Замените фильтр.", pdf_page=10)
+    second = dict(source_id="drain", engine_scope=["ЯМЗ-536"], verified=True,
+                  topics=["сли[вт]", "конденсат"], answer_text="Слейте конденсат.", pdf_page=25)
+
+    class Manuals:
+        def search(self, fleet, engine, query):
+            assert (fleet, engine) == ("demo", "ЯМЗ-536")
+            if query.startswith("как слить"):
+                return [second | {"engine_scope": ["ЯМЗ-236М2"], "source_id": "foreign"}, second]
+            return [first]
+
+    with httpx.Client() as http:
+        reply = Agent(Settings(llm_model=None), http, Manuals()).turn(
+            "question", fleet_id="demo", vehicle_id="demo", session_id="demo", engine="ЯМЗ-536",
+            question="Когда заменять фильтр и как слить конденсат?",
+        )["reply"]
+    assert [item["source_id"] for item in reply["evidence"]] == ["filter", "drain"]
+    assert first["answer_text"] in reply["text"] and second["answer_text"] in reply["text"]
+
+
+def test_observation_comparison_requires_a_single_measurement_in_matching_units():
+    from app.knowledge.norms import TechnicalNorm
+
+    limit = TechnicalNorm("Диаметр", None, "25.05", "мм", "дефектовка")
+    assert "превышают" in limit.compare_observation("Диаметр получился 25,06 мм.")
+    assert not limit.compare_observation("Диаметр получился 25,05 мм.")
+    assert not limit.compare_observation("Диаметр получился 25,06 см.")
+    assert not limit.compare_observation("Получился 25,06 мм при образце 26 мм.")

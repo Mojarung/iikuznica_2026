@@ -58,6 +58,38 @@ POSITION_CLAUSE = re.compile(
 ADDITIONAL_QUESTION = re.compile(r"\bи\s+(?:что|какие|какой|сколько|как|почему|зачем)\b", re.I)
 
 
+CLAUSE_BREAK = re.compile(
+    r"(?:\s+(?:и|а)\s+|\?\s+)(?=(?:при\s+како|до\s+како|в\s+како|"
+    r"как\w*\b|что\b|где\b|когда\b|сколько\b|чем\b|зачем\b|почему\b))", re.I,
+)
+
+
+def question_parts(question):
+    parts = [part.strip(" ,?") for part in CLAUSE_BREAK.split(question)]
+    return parts if 2 <= len(parts) <= 3 and all(parts) else []
+
+
+def combine_answers(replies):
+    evidence = {}
+    lines = []
+    for index, reply in enumerate(replies, 1):
+        if reply is None:
+            lines.append(f"Для части вопроса №{index} недостаточно подтверждённых данных.")
+            continue
+        numbers = []
+        for hit in reply["evidence"]:
+            source_id = hit["source_id"]
+            if source_id not in evidence:
+                evidence[source_id] = (len(evidence) + 1, hit)
+            numbers.append(str(evidence[source_id][0]))
+        line = f"{reply['text']} [{', '.join(numbers)}]"
+        if line not in lines:
+            lines.append(line)
+    if evidence:
+        return {"kind": "evidence", "text": "\n\n".join(lines),
+                "evidence": [hit for _, hit in evidence.values()]}
+
+
 class ReferenceChoice(BaseModel):
     passage: int = Field(ge=0, le=5, description="Номер выдержки, 0 при отсутствии ответа")
     start_line: int = Field(default=0, ge=0, description="Первая строка включительно, счёт с единицы")
@@ -111,6 +143,9 @@ def ranked_excerpts(engine: str, question: str, sources: list[dict]):
     from app.knowledge.retrieve import lexical_terms
 
     terms = set(lexical_terms(question))
+    if re.search(r"в каком диапазоне|каков\w* (?:диапазон|предел)|сколько\s+(?:мм|ом|кпа)", question, re.I):
+        # A prose-only citation cannot establish a requested numerical limit.
+        return [], False
     position = bool(POSITION_QUESTION.search(question) and not ADDITIONAL_QUESTION.search(question))
     ranked = []
     for passage, source in enumerate(sources, 1):
@@ -155,7 +190,8 @@ def make_reply(engine: str, candidates: list[dict], question: str, automatic=Fal
         subject = VALVE_CLEARANCE if verified.get("fault_code") == "F01" else f"reviewed:{verified['source_id']}"
         answer = verified.get("answer_text", "")
         if norm := verified.get("norm"):
-            answer = " ".join(filter(None, (TechnicalNorm(**norm).render(), answer)))
+            measurement = TechnicalNorm(**norm)
+            answer = " ".join(filter(None, (measurement.render(), measurement.compare_observation(question), answer)))
         return {"kind": "evidence", "subject": subject, "text": prefix + answer, "evidence": [verified]}
     # An unreviewed excerpt can be opened as a source candidate. It does not establish a procedure or a limit.
     applicable = [e for e in applicable if not e.get("verified")]
