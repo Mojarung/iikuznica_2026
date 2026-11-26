@@ -153,6 +153,7 @@ test("отправляет только сохранённую версию по
 test("главный механик видит изменение сводки и историю из очереди", async ({ page }) => {
   await stubService(page);
   await page.goto("/");
+  await page.getByRole("button", { name: "Сменить роль" }).click();
   await page.getByRole("button", { name: "Главный механик" }).click();
   await page.getByRole("button", { name: "Парк" }).click();
   await page.getByRole("button", { name: /B418HK98/ }).click();

@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import { api, type FleetSummary, type Profile } from "./api";
 import { Fleet } from "./Fleet";
 import { Mechanic } from "./Mechanic";
-import "./styles.css";
+import "./components.css";
+import "./garage.css";
 
 type Workspace = "mechanic" | "fleet";
 
@@ -41,26 +42,27 @@ function App() {
 
   return <>
     <a className="skip-link" href="#main-content">К рабочему месту</a>
-    <header className="masthead">
-      <div className="masthead-inner">
-        <div className="brand"><span className="brand-mark" aria-hidden="true"><i/><i/><i/><i/><i/></span>
-          <span>Цифровой механик</span>
-        </div>
-        <nav className="workspace-nav" aria-label="Разделы">
-          <button type="button" aria-current={view === "mechanic" ? "page" : undefined}
-            onClick={() => setView("mechanic")}>Диагностика</button>
-          <button type="button" aria-current={view === "fleet" ? "page" : undefined}
-            onClick={() => setView("fleet")}>Парк</button>
+    <header className="garage-top">
+      <div className="garage-shell">
+        <div className="garage-brand"><span className="garage-emblem" aria-hidden="true">М</span><span>Цифровой механик</span></div>
+        <nav className="garage-nav ui-tabs" aria-label="Разделы">
+          <button className="ui-tab" aria-current={view === "mechanic" ? "page" : undefined} onClick={() => setView("mechanic")}>
+            <span aria-hidden="true">⌁</span> Диагностика</button>
+          <button className="ui-tab" aria-current={view === "fleet" ? "page" : undefined} onClick={() => setView("fleet")}>
+            <span aria-hidden="true">▦</span> Парк</button>
         </nav>
-        <div className="profiles" role="group" aria-label="Демонстрационный профиль">
-          <button type="button" aria-pressed={profile === "mechanic"}
-            onClick={() => changeProfile("mechanic")}>Механик</button>
-          <button type="button" aria-pressed={profile === "chief"}
-            onClick={() => changeProfile("chief")}>Главный механик</button>
+        <button className="role-trigger" popoverTarget="role-switcher" aria-label="Сменить роль">
+          <span className="role-avatar" aria-hidden="true">{profile === "chief" ? "ГМ" : "М"}</span>
+          <span>{profile === "chief" ? "Главный механик" : "Механик"}</span><span aria-hidden="true">⌄</span>
+        </button>
+        <div popover="auto" id="role-switcher" className="role-menu">
+          {(["mechanic","chief"] as const).map(role => <button key={role} aria-pressed={profile === role}
+            onClick={() => { changeProfile(role); document.getElementById("role-switcher")?.hidePopover(); }}>
+            {role === "chief" ? "Главный механик" : "Механик"}</button>)}
         </div>
       </div>
     </header>
-    <main id="main-content" className="page-shell">
+    <main id="main-content" className="garage-canvas">
       {loadError && <div className="alert" role="alert">
         <span>{loadError}</span><button className="secondary" onClick={() => void reloadFleet()}>Повторить</button>
       </div>}
