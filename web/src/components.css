@@ -5,6 +5,6 @@
 @source "./Mechanic.tsx";
 @plugin "daisyui" {
   prefix: "ui-";
-  themes: dark --default;
+  themes: light --default;
   include: badge, input, tabs;
 }
