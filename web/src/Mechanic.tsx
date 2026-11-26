@@ -1,38 +1,57 @@
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChatHistory } from "./ChatHistory";
+import { Icon } from "./Icon";
+import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   api, ApiError, type Check, checkDate, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
-  outcome, post, type Profile, qualityLabel, scoreLabel, type Vehicle, type VehicleHistory, vehiclePath,
+  confidenceMinimum, outcome, post, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
+  type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 import { SourcePage } from "./SourcePage";
+import { SourcePreview } from "./SourcePreview";
+import { VehiclePhoto } from "./VehiclePhoto";
 import { TicketPreview } from "./TicketPreview";
+import { ChatTurn, ChatWait } from "./ChatTurn";
+import "./mechanic.css";
+import "./chat.css";
 
 type Selection = { vehicleId: string; sessionId: string; nonce: number };
 
 function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
   const copy = outcome[diagnosis.status];
-  return <article className={`verdict verdict-${diagnosis.status}`}>
-    <div className="verdict-body">
-      <div className="verdict-mark" aria-hidden="true">{copy.icon}</div>
-      <div className="verdict-copy">
-        {diagnosis.anomaly_title && <p className="verdict-signal">{diagnosis.anomaly_title}</p>}
-        <h2>{copy.title}</h2>
-        <p>{diagnosis.description}</p>
-        {diagnosis.signal_quality === "warning" &&
-          <p className="signal-warning"><span aria-hidden="true">⚠</span> Запись с помехами</p>}
+  const unusable = unusableDiagnosis(diagnosis);
+  const [expanded, setExpanded] = useState(false);
+  const metricsId = useId();
+  return <article className={`garage-result garage-result--${diagnosis.status}`}>
+    <div className="garage-result-main">
+      <span className="garage-indicator" aria-hidden="true">{copy.icon}</span>
+      <div>
+        <h2>{unusable ?? copy.title}</h2>
+        {!unusable && diagnosis.anomaly_title && <strong>Инженерная гипотеза — {diagnosis.anomaly_title}</strong>}
+        {unusable ? <p>По этой записи нельзя сделать вывод о двигателе или оформить заявку.
+          {diagnosis.confidence !== null && diagnosis.confidence < confidenceMinimum
+            && <> Минимальная уверенность для вывода — {scoreLabel(confidenceMinimum)}.</>}
+        </p>
+          : <p>{diagnosis.description}</p>}
+        {diagnosis.signal_quality === "warning" && <p className="garage-caution">⚠ Запись с помехами</p>}
       </div>
     </div>
-    <div className="next-step"><strong>Следующий шаг</strong><span>{copy.next}</span></div>
-    <details className="diagnostic-info">
-      <summary>Показатели и качество записи</summary>
-      <dl className="metrics">
+    <div className="garage-next"><strong>Следующий шаг</strong><p>{unusable ? outcome.check_failed.next : copy.next}</p></div>
+    <div className="garage-telemetry">
+      <button type="button" className="metrics-toggle" aria-expanded={expanded} aria-controls={metricsId}
+        onClick={() => setExpanded(open => !open)}>
+        <Icon name="down"/>Показатели и качество записи
+      </button>
+      <div id={metricsId} className="metrics-fold" data-open={expanded} inert={!expanded}>
+        <div><dl>
         <div><dt>Оценка отклонения</dt><dd>{scoreLabel(diagnosis.anomaly_score)}</dd></div>
-        <div><dt>Уверенность модели</dt><dd>{scoreLabel(diagnosis.confidence)}</dd></div>
+        <div><dt>Уверенность модели</dt><dd>{scoreLabel(diagnosis.confidence)} · порог {scoreLabel(confidenceMinimum)}</dd></div>
         <div><dt>Качество сигнала</dt><dd>{qualityLabel[diagnosis.signal_quality]}</dd></div>
         <div><dt>Версия модели</dt><dd>{diagnosis.model_version}</dd></div>
         <div><dt>Источник результата</dt><dd>Mock ML · {diagnosis.session_id}</dd></div>
-        {diagnosis.anomaly_type && <div><dt>Код сигнала</dt><dd>{diagnosis.anomaly_type}</dd></div>}
-      </dl>
-    </details>
+        {!unusable && diagnosis.anomaly_type && <div><dt>Код сигнала</dt><dd>{diagnosis.anomaly_type}</dd></div>}
+      </dl></div>
+      </div>
+    </div>
   </article>;
 }
 
@@ -57,6 +76,15 @@ export function Mechanic({ profile, vehicles, selection }: {
   const [sessionId, setSessionId] = useState(vehicles[0]?.latest.session_id ?? "");
   const [sessions, setSessions] = useState<Check[]>([]);
   const [question, setQuestion] = useState("");
+  const [outgoing, setOutgoing] = useState<string>();
+  const [showMachine, setShowMachine] = useState(false);
+  const logPane = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const pane = logPane.current;
+    if (pane && follow.current) pane.scrollTop = pane.scrollHeight;
+  }, [dialog?.dialog_id, dialog?.messages.length, dialog?.pending, outgoing]);
   const [filter, setFilter] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -73,36 +101,39 @@ export function Mechanic({ profile, vehicles, selection }: {
     ? evidence.find((item) => item.source_id === linkedSource.sourceId)
     : undefined;
 
+  function restore(id: string) {
+    setRestoring(true);
+    const controller = new AbortController();
+    turnRequest.current = controller;
+    api<Dialog>(profile, dialogPath(id), { signal: controller.signal })
+      .then((saved) => {
+        if (controller.signal.aborted) return;
+        sessionStorage.setItem(storageKey, saved.dialog_id);
+        setDialog(saved);
+        if (saved.vehicle_id !== vehicleId) {
+          historyRequest.current?.abort();
+          setSessions([]);
+        }
+        setVehicleId(saved.vehicle_id);
+        setSessionId(saved.session_id);
+      })
+      .catch((failure) => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && [403, 404].includes(failure.status)) {
+          sessionStorage.removeItem(storageKey);
+        } else {
+          setError(failure.message);
+        }
+      })
+      .finally(() => {
+        if (turnRequest.current !== controller) return;
+        turnRequest.current = null;
+        setRestoring(false);
+      });
+  }
   useEffect(() => {
     const id = sessionStorage.getItem(storageKey);
-    if (id && !selection) {
-      const controller = new AbortController();
-      turnRequest.current = controller;
-      api<Dialog>(profile, dialogPath(id), { signal: controller.signal })
-        .then((saved) => {
-          if (controller.signal.aborted) return;
-          setDialog(saved);
-          if (saved.vehicle_id !== vehicleId) {
-            historyRequest.current?.abort();
-            setSessions([]);
-          }
-          setVehicleId(saved.vehicle_id);
-          setSessionId(saved.session_id);
-        })
-        .catch((failure) => {
-          if (controller.signal.aborted) return;
-          if (failure instanceof ApiError && [403, 404].includes(failure.status)) {
-            sessionStorage.removeItem(storageKey);
-          } else {
-            setError(failure.message);
-          }
-        })
-        .finally(() => {
-          if (turnRequest.current !== controller) return;
-          turnRequest.current = null;
-          setRestoring(false);
-        });
-    }
+    if (id && !selection) restore(id);
     return () => {
       turnRequest.current?.abort();
       turnRequest.current = null;
@@ -162,8 +193,8 @@ export function Mechanic({ profile, vehicles, selection }: {
     if (!linkedSource.sourceId && openingSource.current) openingSource.current.focus();
   }, [linkedSource]);
 
-  function choose(vid: string, sid: string) {
-    if (vid === vehicleId && sid === sessionId && dialog) return;
+  function choose(vid: string, sid: string, force = false) {
+    if (!force && vid === vehicleId && sid === sessionId && dialog) return;
     turnRequest.current?.abort();
     turnRequest.current = null;
     pendingRequest.current?.abort();
@@ -175,6 +206,8 @@ export function Mechanic({ profile, vehicles, selection }: {
     setVehicleId(vid);
     setSessionId(sid);
     setDialog(undefined);
+    setOutgoing(undefined);
+    follow.current = true;
     setQuestion("");
     setError("");
     setBusy(false);
@@ -190,6 +223,9 @@ export function Mechanic({ profile, vehicles, selection }: {
     turnRequest.current = controller;
     setBusy(true);
     setError("");
+    if (endpoint === "messages" && text) {
+      setOutgoing(text); setQuestion(""); follow.current = true;
+    }
     let active = dialog;
     try {
       if (!active) {
@@ -205,9 +241,10 @@ export function Mechanic({ profile, vehicles, selection }: {
       });
       if (signal.aborted) return;
       setDialog(updated);
-      if (endpoint === "messages") setQuestion("");
+
     } catch (failure) {
       if (signal.aborted) return;
+      if (endpoint === "messages" && text) setQuestion(draft => draft || text);
       setError((failure as Error).message);
       if (failure instanceof ApiError && failure.status === 409 && active) {
         const latest = await api<Dialog>(profile, dialogPath(active.dialog_id), { signal }).catch(() => undefined);
@@ -216,6 +253,7 @@ export function Mechanic({ profile, vehicles, selection }: {
     } finally {
       if (turnRequest.current === controller) {
         turnRequest.current = null;
+        setOutgoing(undefined);
         setBusy(false);
       }
     }
@@ -246,21 +284,32 @@ export function Mechanic({ profile, vehicles, selection }: {
     : context ? [context.latest] : [];
   const locked = restoring || busy;
   return <>
-    <section hidden={Boolean(source)} aria-label="Диалог диагностики">
-      <div className="page-heading">
-        <h1>Диагностика двигателя</h1>
-        {context && <p>{context.model || context.make}
-          <span aria-hidden="true"> · </span><strong>{context.engine_model}</strong></p>}
-      </div>
-      <div className="work-layout">
-        <aside className="panel context-panel" aria-labelledby="context-title">
-          <h2 id="context-title">Проверка</h2>
-          <label>Поиск машины
+    <section className="garage" hidden={Boolean(source)} aria-label="Диалог диагностики">
+      <div className="conversation-desk">
+      <ChatHistory profile={profile} disabled={locked} currentId={dialog?.dialog_id} version={dialog?.version}
+        start={() => {choose(vehicleId, sessionId, true); setShowMachine(false); composer.current?.focus();}}
+        open={id => {choose(vehicleId, sessionId, true); setShowMachine(false); restore(id);}}/>
+      <header className="thread-heading">
+        <div><h1>Чат с механиком</h1><p><span>{context?.engine_model}</span> · {vehicleId} · {sessionId}</p></div>
+        <button className="machine-toggle" aria-expanded={showMachine} aria-controls="thread-machine" onClick={() => setShowMachine(!showMachine)}><Icon name="fleet"/>{showMachine ? "Закрыть" : "Выбрать машину"}<Icon name="down"/></button>
+      </header>
+      <aside className={"thread-machine" + (showMachine ? " is-open" : "")} id="thread-machine">
+        {context && <aside className="garage-poster" aria-label="Паспорт машины">
+          <VehiclePhoto model={context.model} engine={context.engine_model}/>
+          <div className="garage-passport">
+            <span className="garage-registration">{context.vehicle_id}</span>
+            <h2>{context.model || context.make}</h2>
+            <dl><div><dt>Двигатель</dt><dd>{context.engine_model}</dd></div>
+              <div><dt>Гаражный номер</dt><dd>{context.garage_no}</dd></div></dl>
+          </div>
+        </aside>}
+        <section className="garage-controls" aria-labelledby="context-title">
+          <header><h2 id="context-title">Выбор машины</h2>{sessionId && <span>{sessionId}</span>}</header>
+          <label className="garage-field">Поиск машины
             <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)}
-              placeholder="Госномер или гаражный номер" disabled={locked}/>
+              placeholder="Введите номер" disabled={locked}/>
           </label>
-          <div className="context-field">
-            <label htmlFor="vehicle-select">Машина</label>
+          <div className="garage-field"><label htmlFor="vehicle-select">Машина</label>
             <select id="vehicle-select" value={vehicleId} disabled={locked || !vehicles.length} onChange={(event) => {
               const selected = vehicles.find((vehicle) => vehicle.vehicle_id === event.target.value);
               if (selected) choose(selected.vehicle_id, selected.latest.session_id);
@@ -270,8 +319,7 @@ export function Mechanic({ profile, vehicles, selection }: {
               </option>)}
             </select>
           </div>
-          <div className="context-field">
-            <label htmlFor="check-select">Дата проверки</label>
+          <div className="garage-field"><label htmlFor="check-select">Дата проверки</label>
             <select id="check-select" value={sessionId} disabled={locked || !visibleChecks.length}
               onChange={(event) => choose(vehicleId, event.target.value)}>
               {visibleChecks.map((check) => <option key={check.session_id} value={check.session_id}>
@@ -279,57 +327,62 @@ export function Mechanic({ profile, vehicles, selection }: {
               </option>)}
             </select>
           </div>
-          <button className="primary diagnose-button" type="button" disabled={locked || dialog?.pending || !sessionId}
-            onClick={() => void act("diagnose")}>Получить результат диагностики</button>
-        </aside>
-        <div className="dialog-column">
-          <div aria-live="polite" aria-atomic="true">
-            {dialog?.diagnosis && <Verdict diagnosis={dialog.diagnosis}/>}
-          </div>
-          <section className="panel chat-panel" aria-labelledby="dialog-title">
-            <div className="section-header"><h2 id="dialog-title">Диалог</h2>
-              {context && <span className="context-label">{context.vehicle_id} · {sessionId}</span>}
-            </div>
-            <div className="messages" role="log" aria-label="Сообщения диалога">
-              {dialog?.messages.filter((message) => message.kind !== "verdict" || !dialog.diagnosis)
-                .map((message, index) => <article
-                  className={`message message-${message.role}`} key={index}>
-                  <p>{message.text}</p>
-                  {(message.evidence ?? []).map((entry) =>
-                    <button type="button" className="source-card" key={entry.source_id}
-                      onClick={(event) => openSource(entry, event.currentTarget)}>
-                      <span className="source-title">{evidenceLabel(entry)}</span>
-                      <strong>{entry.manual} · PDF {entry.pdf_page}</strong>
-                      <span className="source-excerpt">{entry.text}</span>
-                    </button>)}
-                </article>)}
-            </div>
-            {!(dialog?.messages.length || dialog?.diagnosis) &&
-              <p className="muted">Запросите диагностику или задайте вопрос по выбранному двигателю.</p>}
-            <div className="request-state" role="status">
-              {restoring ? "Восстанавливаем диалог…" : busy ? "Выполняем запрос…" :
-                dialog?.pending ? "Ищем основания в руководствах…" : ""}
-            </div>
-            {error && <p className="error" role="alert">{error}</p>}
-            <form className="question-form" onSubmit={ask}>
-              <label htmlFor="question" className="sr-only">Вопрос механику</label>
-              <input id="question" type="text" inputMode="text" enterKeyHint="send" maxLength={1500}
-                placeholder="Вопрос по двигателю" autoComplete="off" value={question}
-                onChange={(event) => setQuestion(event.target.value)} disabled={restoring}/>
-              <button type="submit" className="primary" disabled={locked || dialog?.pending || !question.trim() || !sessionId}>Отправить</button>
-            </form>
-            {dialog?.diagnosis?.status === "anomaly" && !dialog.ticket &&
-              <button className="secondary create-ticket" disabled={locked || dialog.pending} type="button"
-                onClick={() => void act("ticket")}>Создать заявку</button>}
-          </section>
-          {dialog?.ticket && <TicketPreview key={dialog.ticket.id} profile={profile}
-            dialogId={dialog.dialog_id} ticket={dialog.ticket} evidence={evidence}
-            openSource={openSource}
-            onChange={(ticket) => setDialog((current) => current?.dialog_id === dialog.dialog_id ? { ...current, ticket } : current)}/>}
+        </section>
+      </aside>
+      <section className="thread-room" aria-label="Чат с механиком">
+        <div className="thread-scroll" ref={logPane} onScroll={event => {
+          const p = event.currentTarget; follow.current = p.scrollHeight - p.scrollTop - p.clientHeight < 80;
+        }}>
+        <div className="thread-flow" role="log" aria-label="Сообщения диалога">
+          {!outgoing && !dialog?.messages.length && !dialog?.diagnosis && !busy && !restoring &&
+            <div className="thread-welcome"><div className="welcome-signal" aria-hidden="true"><i/><i/><i/><i/><i/></div><span className="chat-mark" aria-hidden="true"><img className="mechanic-mark" src="/mechanic-mark.png" alt=""/></span>
+              <h2>Что проверяем?</h2><p>Спросите о двигателе или получите результат акустической диагностики выбранной записи.</p>
+              <div className="chat-starters">{["Как проверить зазор клапанов?", "Какая рабочая температура охлаждающей жидкости?"].map(prompt =>
+                <button key={prompt} onClick={() => { setQuestion(prompt); composer.current?.focus(); }}>{prompt}<Icon name="diagonal"/></button>)}</div>
+            </div>}
+          {dialog?.diagnosis && <Verdict diagnosis={dialog.diagnosis}/>}
+          {dialog?.messages.filter((message) => message.kind !== "verdict" || !dialog.diagnosis)
+            .map((message, index) => <ChatTurn user={message.role === "user"} animate={index >= dialog.messages.length - 2} key={dialog.dialog_id + ":" + index}>
+              <p>{message.text}</p>
+              {(message.evidence ?? []).map((entry) =>
+                <button type="button" className="garage-source" key={entry.source_id}
+                  onClick={(event) => openSource(entry, event.currentTarget)}>
+                  {(entry.verified || entry.quote) && <SourcePreview key={`${profile}-${dialog.dialog_id}-${entry.source_id}`}
+                    profile={profile} dialogId={dialog.dialog_id} source={entry}/>}
+                  <span>{evidenceLabel(entry)}</span>
+                  <strong>{entry.manual} · PDF {entry.pdf_page}</strong>
+                  <small>{entry.quote || entry.text}</small>
+                </button>)}
+            </ChatTurn>)}
+          {outgoing && <ChatTurn user animate key="outgoing"><p>{outgoing}</p></ChatTurn>}
+          {(restoring || busy || dialog?.pending) && <ChatWait label={restoring ? "Восстанавливаю диалог" : outgoing || dialog?.pending ? "Ищу в руководствах" : "Выполняю запрос"}/>}
+          {error && <p className="garage-error" role="alert">{error}</p>}
+          {dialog?.diagnosis?.status === "anomaly" && !unusableDiagnosis(dialog.diagnosis) && !dialog.ticket &&
+            <button className="garage-ticket-action" disabled={locked || dialog.pending} onClick={() => void act("ticket")}>Создать заявку</button>}
         </div>
+        </div>
+        <div className="thread-footer">
+          <form className="thread-composer" onSubmit={ask}>
+            <textarea id="question" ref={composer} rows={2} aria-label="Вопрос механику" maxLength={1500}
+              placeholder="Спросите о двигателе…" value={question} onChange={e => setQuestion(e.target.value)} disabled={restoring}
+              onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault(); if (!locked && !dialog?.pending) e.currentTarget.form?.requestSubmit();
+              } }}/>
+            <div className="composer-tools"><button type="button" className="diagnose-shortcut" title="Показать результат проверки выбранной записи двигателя"
+              disabled={locked || dialog?.pending || !sessionId} onClick={() => { follow.current = true; void act("diagnose"); }}><Icon name="pulse"/>Проверить звук двигателя</button>
+              <button type="submit" className="chat-send" aria-label="Отправить" disabled={locked || dialog?.pending || !question.trim() || !sessionId}>↑</button></div>
+          </form>
+        </div>
+      </section>
       </div>
+      {dialog?.ticket && !(dialog.diagnosis && unusableDiagnosis(dialog.diagnosis))
+        && <TicketPreview key={`${dialog.ticket.id}:${dialog.ticket.version}`} profile={profile}
+        dialogId={dialog.dialog_id} dialogVersion={dialog.version} warning={dialog.diagnosis?.signal_quality === "warning"}
+        confirmationDisabled={locked || Boolean(dialog.pending) || dialog.diagnosis?.status !== "anomaly"
+          || Boolean(unusableDiagnosis(dialog.diagnosis))}
+        ticket={dialog.ticket} evidence={evidence} openSource={openSource} onRefresh={() => void act("ticket")}
+        onChange={(ticket) => setDialog((current) => current?.dialog_id === dialog.dialog_id ? { ...current, ticket } : current)}/>}
     </section>
-    {source && dialog && <SourcePage profile={profile} dialogId={dialog.dialog_id}
-      source={source} back={closeSource}/>}
+    {source && dialog && <SourcePage profile={profile} dialogId={dialog.dialog_id} source={source} back={closeSource}/>}
   </>;
 }

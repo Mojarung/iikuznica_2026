@@ -1,0 +1,10 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./Fleet.tsx";
+@source "./main.tsx";
+@source "./Mechanic.tsx";
+@plugin "daisyui" {
+  prefix: "ui-";
+  themes: light --default;
+  include: badge, input, tabs;
+}

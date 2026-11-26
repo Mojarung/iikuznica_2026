@@ -58,7 +58,7 @@ export function SourcePage({ profile, dialogId, source, back }: {
     }
   }
 
-  return <section aria-labelledby="source-heading">
+  return <section className="manual-page" aria-labelledby="source-heading">
     <button type="button" className="secondary back-button" onClick={back}>← Вернуться к диалогу</button>
     <div className="page-heading">
       <h1 id="source-heading" tabIndex={-1} ref={heading}>{source.manual}</h1>
@@ -94,7 +94,7 @@ export function SourcePage({ profile, dialogId, source, back }: {
         {!pageError && !imageUrl && <p role="status">Загружаем страницу…</p>}
         {imageUrl && <div className="page-scroll" aria-label="Изображение страницы" tabIndex={0}>
           <div className="page-image" style={{ width: zoom + "%" }}>
-            <img src={imageUrl} alt={`${source.manual}, страница ${source.pdf_page}`}
+            <img src={imageUrl} decoding="async" alt={`${source.manual}, страница ${source.pdf_page}`}
               onError={() => setPageError("Не удалось показать страницу. Откройте оригинал PDF.")}/>
             {validBox && <span aria-hidden="true" className="page-highlight" style={{
               left: box[0] * 100 + "%", top: box[1] * 100 + "%",

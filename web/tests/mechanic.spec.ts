@@ -32,7 +32,7 @@ const draft = {
   vehicle_id: vehicle.vehicle_id, session_id: vehicle.latest.session_id, anomaly_type: "F01",
 };
 
-async function stubService(page: Page, sourceEvidence = evidence) {
+async function stubService(page: Page, sourceEvidence = evidence, diagnosisResult = diagnosis) {
   const diagnosisRequests: unknown[] = [];
   const confirmations: unknown[] = [];
   const patchRequests: unknown[] = [];
@@ -48,7 +48,7 @@ async function stubService(page: Page, sourceEvidence = evidence) {
     const activeVehicle = quarantined ? { ...vehicle, category: "quarantine", reason: "Проверка линии" } : vehicle;
     const dialog = () => ({
       dialog_id: id, version: messages.length + Number(hasDiagnosis) + 1, vehicle_id: vehicle.vehicle_id,
-      session_id: vehicle.latest.session_id, messages, diagnosis: hasDiagnosis ? diagnosis : null, ticket,
+      session_id: vehicle.latest.session_id, messages, diagnosis: hasDiagnosis ? diagnosisResult : null, ticket,
     });
     const base = "/api/dialogs/" + id;
     if (path === "/api/fleet") return route.fulfill({
@@ -62,6 +62,7 @@ async function stubService(page: Page, sourceEvidence = evidence) {
       quarantined = Boolean(request.postDataJSON().reason);
       return route.fulfill({ json: {} });
     }
+    if (path === "/api/dialogs" && request.method() === "GET") return route.fulfill({json:{items:[], has_more:false}});
     if (path === "/api/dialogs") {
       expect(request.postDataJSON()).toEqual({ vehicle_id: vehicle.vehicle_id, session_id: "S-0009" });
       return route.fulfill({ json: dialog() });
@@ -107,7 +108,7 @@ test("на телефоне открывает основание и возвр�
   const service = await stubService(page);
   await page.goto("/");
   await expect(page.getByText("ЯМЗ-236М2").first()).toBeVisible();
-  await page.getByRole("button", { name: "Получить результат диагностики" }).click();
+  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
   await expect(page.getByRole("heading", { name: "Обнаружена аномалия" })).toBeVisible();
   await expect(page.getByText(/⚠ Запись с помехами/)).toBeVisible();
   expect(service.diagnosisRequests).toEqual([{ version: 1 }]);
@@ -115,6 +116,8 @@ test("на телефоне открывает основание и возвр�
   await question.fill("Как проверить зазор?");
   await question.press("Enter");
   const source = page.getByRole("button", { name: /236-3902150-Б РЭ.*31/ });
+  await source.scrollIntoViewIfNeeded();
+  await expect(source.locator(".source-preview img")).toHaveAttribute("src", /^blob:/);
   await source.click();
   await expect(page.getByRole("heading", { name: "236-3902150-Б РЭ" })).toBeVisible();
   await expect(page.getByRole("img", { name: /страница 31/i })).toBeVisible();
@@ -129,11 +132,22 @@ test("на телефоне открывает основание и возвр�
 test("отправляет только сохранённую версию после отдельного подтверждения", async ({ page }) => {
   const service = await stubService(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Получить результат диагностики" }).click();
+  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
   await page.getByRole("button", { name: "Создать заявку" }).click();
   await page.getByRole("textbox", { name: "Заключение" }).fill("Осмотреть клапанный механизм");
+  const priority = page.getByRole("combobox", { name: "Срочность дефектовки" });
+  await priority.selectOption("high");
+  await expect(page.getByText("Рекомендуем дефектовку до рейса.")).toBeVisible();
+  await priority.selectOption("low");
+  await expect(page.getByText("Рекомендуем повторно оценить признак на следующей проверке.")).toBeVisible();
+  await priority.selectOption("medium");
+  const warning = page.getByRole("checkbox", { name: /учёл предупреждение/ });
+  await warning.check();
   await expect(page.getByRole("button", { name: "Подтвердить отправку" })).toBeDisabled();
   await page.getByRole("button", { name: "Сохранить изменения" }).click();
+  await expect(warning).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Подтвердить отправку" })).toBeDisabled();
+  await warning.check();
   await expect(page.getByRole("button", { name: "Подтвердить отправку" })).toBeEnabled();
   expect(service.confirmations).toEqual([]);
   expect(service.patchRequests).toEqual([{
@@ -142,15 +156,27 @@ test("отправляет только сохранённую версию по
   }]);
   await page.getByRole("button", { name: "Подтвердить отправку" }).click();
   await expect(page.getByText("TKT-0027")).toBeVisible();
-  expect(service.confirmations).toEqual([{ version: 2 }]);
+  expect(service.confirmations).toEqual([{ version: 2, dialog_version: 2, warning_acknowledged: true }]);
   await page.reload();
   await expect(page.getByText("TKT-0027")).toBeVisible();
   expect(service.confirmations).toHaveLength(1);
 });
 
+test("при низкой уверенности показывает порог и предупреждение, скрывая гипотезу и заявку", async ({ page }) => {
+  await stubService(page, evidence, { ...diagnosis, confidence: 0.49 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
+  await expect(page.getByRole("heading", { name: "Уверенность ниже порога" })).toBeVisible();
+  await expect(page.getByText(/Минимальная уверенность для вывода — 0,50/)).toBeVisible();
+  await expect(page.getByText(/⚠ Запись с помехами/)).toBeVisible();
+  await expect(page.getByText(/Инженерная гипотеза/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Создать заявку" })).toHaveCount(0);
+});
+
 test("главный механик видит изменение сводки и историю из очереди", async ({ page }) => {
   await stubService(page);
   await page.goto("/");
+  await page.getByRole("button", { name: "Сменить роль" }).click();
   await page.getByRole("button", { name: "Главный механик" }).click();
   await page.getByRole("button", { name: "Парк" }).click();
   await page.getByRole("button", { name: /B418HK98/ }).click();
@@ -160,7 +186,8 @@ test("главный механик видит изменение сводки �
   await page.getByRole("button", { name: "Поместить в карантин" }).click();
   await page.getByRole("button", { name: "Подтвердить карантин" }).click();
   await expect(page.getByText("Карантин", { exact: true }).first()).toBeVisible();
-  await expect(page.getByLabel("В карантине")).toContainText("1");
+  await page.getByRole("checkbox", { name: "Норма", exact: true }).uncheck();
+  await expect(page.getByRole("button", { name: /B418HK98/ })).toContainText("Карантин");
 });
 
 test("непроверенный фрагмент явно обозначен в диалоге и на странице руководства", async ({ page }) => {
@@ -171,6 +198,7 @@ test("непроверенный фрагмент явно обозначен в
   await question.press("Enter");
   const candidate = page.getByRole("button", { name: /Фрагмент для сверки.*PDF 31/ });
   await expect(candidate).toBeVisible();
+  await expect(candidate.locator(".source-preview")).toHaveCount(0);
   await candidate.click();
   await expect(page.getByRole("heading", { name: "Фрагмент для сверки" })).toBeVisible();
 });
@@ -222,6 +250,7 @@ async function stubContextSwitch(page: Page, delayed: DelayedRequest) {
     if (path === "/api/fleet/" + anotherVehicle.vehicle_id) return route.fulfill({
       json: { vehicle: anotherVehicle, sessions: [anotherSession], tickets: [] },
     });
+    if (path === "/api/dialogs" && request.method() === "GET") return route.fulfill({json:{items:[], has_more:false}});
     if (path === "/api/dialogs") {
       if (request.postDataJSON().vehicle_id === vehicle.vehicle_id) {
         if (delayed === "create") return hold(() => route.fulfill({ json: previous }));
@@ -263,7 +292,7 @@ for (const delayed of ["restore", "create", "diagnose"] as const) {
       sessionStorage.setItem("mechanic-dialog:mechanic", dialogId);
     }, id);
     await page.goto(delayed === "restore" ? "/#source=source-1" : "/");
-    const action = page.getByRole("button", { name: "Получить результат диагностики" });
+    const action = page.getByRole("button", { name: "Проверить звук двигателя" });
     try {
       if (delayed !== "restore") await action.click();
       await pending.waiting;
