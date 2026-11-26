@@ -114,3 +114,16 @@ def test_requested_manual_type_and_table_row_beat_repeated_topic_in_another_docu
     assert requested_manuals("Нужен порядок ремонта опорной втулки") is None
     assert "zmz-4090-re-rk" in requested_manuals("В руководстве по ремонту")
     assert "zmz-4090-re-rk" in requested_manuals("В руководстве по эксплуатации")
+def test_read_unique_textual_specification_without_guessing_adjacent_cells():
+    from app.knowledge.retrieve import descriptive_table_answer
+
+    question = "Как устроен воздушный фильтр согласно технической характеристике?"
+    hit = {"engine_scope": ["двигатель"], "quality": "text_layer", "section": "Техническая характеристика",
+           "text": "Наименование показателя\nВоздушный фильтр Сухой, двухступенчатый\nДавление"}
+    result = descriptive_table_answer("двигатель", question, [hit])
+    assert result["evidence"][0]["quote"] == "Воздушный фильтр Сухой, двухступенчатый"
+    other = hit | {"text": hit["text"].replace("Сухой, двухступенчатый", "Масляный")}
+    assert descriptive_table_answer("двигатель", question, [hit, other]) is None
+    assert descriptive_table_answer("двигатель", question.replace("Как устроен", "Какое давление даёт"), [hit]) is None
+
+
