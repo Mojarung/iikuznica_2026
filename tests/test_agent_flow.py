@@ -73,6 +73,7 @@ def test_unsupported_driving_permission_is_refused():
 
 @pytest.mark.parametrize(("engine", "question", "requested"), [
     ("ЯМЗ-236М2", "Какой зазор клапанов на ЯМЗ‑536?", "ЯМЗ-536"),
+    ("ЯМЗ-236М2", "Какой тепловой зазор клапанов на 536-м?", "ЯМЗ-536"),
     ("ЯМЗ-536", "Как выставить зазор клапанов на YaMZ 236 M2?", "ЯМЗ-236М2"),
     ("ЗМЗ-40904.10", "Какие свечи подходят на ЗМЗ 40905.10?", "ЗМЗ-40905.10"),
     ("ЯМЗ-536", "Проверить зазор двигателя ЯМЗ‑238М2", "ЯМЗ-238М2"),
@@ -138,6 +139,79 @@ def test_model_cannot_create_draft_for_a_reference_question():
     assert result["reply"]["evidence"][0]["pdf_page"] == 31
 
 
+@pytest.mark.parametrize("question", [
+    "Не проводи диагностику, какой зазор клапанов?",
+    "Почему нельзя повторить диагностику?",
+    "Проведи диагностику? Нет, только какой зазор клапанов?",
+])
+def test_discussing_diagnosis_does_not_call_mock_ml(question):
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    def unexpected(_request):
+        pytest.fail("this question does not authorize a diagnostic run")
+
+    with httpx.Client(transport=httpx.MockTransport(unexpected)) as client:
+        result = Agent(Settings(llm_model=None), client, Manuals()).turn(
+            "question", fleet_id="demo", vehicle_id="B418HK98", session_id="S-0009",
+            engine="ЯМЗ-236М2", question=question,
+        )
+    assert result["tool"] == "search_manuals"
+
+
+def test_history_is_only_selected_for_comparisons_of_vehicle_diagnoses():
+    from app.api.sessions import history_reply
+
+    result = history_reply(
+        None, {"diagnosis": {"status": "anomaly"}, "engine": "ЯМЗ-236М2"},
+        "Сравни зазоры клапанов ЯМЗ-236М2 и ЯМЗ-536",
+    )
+    assert result is None
+
+
+@pytest.mark.parametrize(("start_line", "end_line", "expected"), [(2, 2, True), (3, 3, False), (2, 9, False)])
+def test_extractive_answer_uses_real_lines_and_the_requested_measurement(start_line, end_line, expected):
+    from types import SimpleNamespace
+
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    class TextManual:
+        def search(self, *args):
+            return [{
+                "source_id": "cooling", "manual_id": "manual-31", "manual": "РЭ ЯМЗ-236М2",
+                "pdf_page": 4, "engine_scope": ["ЯМЗ-236М2"], "quality": "text_layer",
+                "text": "Система смазки\nМасляный насос шестерёнчатый, двухсекционный.\n"
+                        "Номинальное давление масла при 2300 об/мин — 400 кПа.",
+            }]
+
+    class Picker:
+        def invoke(self, _messages, **_kwargs):
+            return SimpleNamespace(passage=1, start_line=start_line, end_line=end_line)
+
+    with httpx.Client() as client:
+        agent = Agent(Settings(llm_model=None), client, TextManual())
+        agent.citation_picker = Picker()
+        result = agent.turn(
+            "question", fleet_id="demo", vehicle_id="B418HK98", session_id="S-0009",
+            engine="ЯМЗ-236М2", question="Как устроен масляный насос?",
+        )["reply"]
+    assert ("Масляный насос шестерёнчатый" in result["text"]) is expected
+    assert "400" not in result["text"]
+    if expected:
+        assert result["evidence"][0]["quoted_lines"] == [2, 2]
+
+
+def test_unreviewed_pressure_at_wrong_conditions_is_never_an_answer():
+    from app.agent.evidence import ReferenceChoice, cited_excerpt
+
+    evidence = [{"source_id": "oil", "text": "Номинальное давление масла при 2300 об/мин — 400 кПа."}]
+    assert cited_excerpt(
+        "ЯМЗ-236М2", "Какое минимальное давление масла на холостом ходу?", evidence,
+        ReferenceChoice(passage=1, start_line=1, end_line=1),
+    ) is None
+
+
 def test_only_own_dialog_can_supply_subject_for_a_temperature_follow_up(pg):
     from pathlib import Path
 
@@ -163,3 +237,43 @@ def test_only_own_dialog_can_supply_subject_for_a_temperature_follow_up(pg):
         ).json()
     assert follow_up["messages"][-1]["evidence"][0]["pdf_page"] == 31
     assert not independent["messages"][-1].get("evidence")
+
+
+def test_reopen_resumes_interrupted_automatic_search_without_another_ml_call(pg, monkeypatch):
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from app.api import sessions as routes
+    from app.config import Settings
+    from app.fleet.seed import read_fleet, seed_fleet
+    from app.main import create_app
+
+    fleet = read_fleet(Path("vendor/neurodvs/data/vehicles.json"))
+    with pg.connection() as connection:
+        seed_fleet(connection, "demo", fleet)
+    saved_session = next(s for v in fleet for s in v.sessions if s.session_id == "S-0009")
+    calls = []
+
+    def ml(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json=saved_session.model_dump(mode="json", exclude={"checked_at"}))
+
+    original_task = routes.automatic_evidence
+    monkeypatch.setattr(routes, "automatic_evidence", lambda *_: None)
+    with httpx.Client(transport=httpx.MockTransport(ml)) as http:
+        with TestClient(create_app(Settings(llm_model=None), pool=pg, knowledge=Manuals(), http=http)) as client:
+            dialog = client.post("/api/dialogs", json={"vehicle_id": "B418HK98", "session_id": "S-0009"}).json()
+            url = f"/api/dialogs/{dialog['dialog_id']}"
+            initial = client.post(url + "/diagnose", json={"version": dialog["version"]}).json()
+        assert initial["pending"] and initial["diagnosis"]["status"] == "anomaly"
+        monkeypatch.setattr(routes, "automatic_evidence", original_task)
+        with pg.connection() as connection:
+            connection.execute("UPDATE dialogs SET updated_at = now() - interval '1 minute' WHERE dialog_id = %s",
+                               (dialog["dialog_id"],))
+        with TestClient(create_app(Settings(llm_model=None), pool=pg, knowledge=Manuals(), http=http)) as client:
+            client.get(url).raise_for_status()
+            restored = client.get(url).json()
+    assert not restored["pending"]
+    assert restored["messages"][-1]["evidence"][0]["pdf_page"] == 31
+    assert calls == ["/diagnose"]
