@@ -74,6 +74,8 @@ def lexical_terms(text):
     text = re.sub(r"(?<=\d),(?=\d)", ".", text.casefold().replace("ё", "е"))
     text = re.sub(r"(?<=[а-я])[-\u00ad][ \t]*\r?\n[ \t]*(?=[а-я])", "", text)
     text = re.sub(r"\bклапан(?:ов|ами|ах|ом|а|у|ы|е)?\b", "клапан", text)
+    text = re.sub(r"\bраспредвал(?:а|у|ом|е|ы|ов|ами|ах)?\b", "распределительный вал", text)
+    text = re.sub(r"\bколенвал(?:а|у|ом|е|ы|ов|ами|ах)?\b", "коленчатый вал", text)
     tokens = [token for token in WORDS.findall(text) if token not in STOP]
     if not hasattr(STEMMERS, "ru"):
         STEMMERS.ru = stemmer("russian")
