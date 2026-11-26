@@ -52,3 +52,50 @@ def test_reader_rejects_invalid_lines_and_wrong_model():
     for last in (1, 2):
         selection = Selection.model_validate({"citations": [{"fragment": 1, "first": 1, "last": last}]})
         assert render_selection(engine, "Какой предел?", [fragment], selection) is None
+
+
+def test_material_standard_cannot_transfer_between_two_operations():
+    from app.agent.quote_reader import standards_match_operation
+
+    first = "Очистить посадочную поверхность кольца растворителем по ГОСТ 1234-56."
+    second = "Болты крепления корпуса промыть нейтральной жидкостью."
+    question = "Чем промыть болты крепления корпуса?"
+    assert not standards_match_operation("Болты корпуса промыть по ГОСТ 1234-56.", question, [first, second])
+    assert standards_match_operation("Нейтральной жидкостью.", question, [first, second])
+    assert standards_match_operation("Жидкостью по ГОСТ 1234-56.", question,
+                                     [second.replace("жидкостью", "жидкостью по ГОСТ 1234-56")])
+
+
+def test_unselected_text_between_quotes_cannot_license_answer_values():
+    engine = "ЯМЗ-536"
+    first = "Для проверки подготовьте мерный инструмент."
+    last = "Остаток материала нанесите равномерно."
+    body = first + "\nДля другой операции давление 7 бар.\n" + last
+    fragments = [{"source_id": "id", "engine_scope": [engine], "text": body}]
+    selection = GroundedAnswer.model_validate({"answer": "При проверке давление 7 бар.", "passages": [
+        {"fragment": 1, "quote": first}, {"fragment": 1, "quote": last},
+    ]})
+    assert ground_answer(engine, "Что сказано о проверке?", fragments, selection) is None
+
+
+def test_number_of_fasteners_does_not_determine_number_of_wrenches():
+    engine = "ЯМЗ-536"
+    quote = "Ключами S=10 отвернуть два болта с гайками."
+    selection = GroundedAnswer.model_validate({"answer": "Использовать два ключа S=10.",
+                                                "passages": [{"fragment": 1, "quote": quote}]})
+    fragments = [{"source_id": "id", "engine_scope": [engine], "text": quote}]
+    assert ground_answer(engine, "Какие инструменты требуются?", fragments, selection) is None
+    selection.answer = "Использовать ключи S=10."
+    assert ground_answer(engine, "Какие инструменты требуются?", fragments, selection)
+
+
+def test_standard_for_one_surface_does_not_extend_to_second_surface():
+    from app.agent.quote_reader import standards_match_operation
+
+    quotes = ["Обработать внутреннюю поверхность кольца составом по ГОСТ 1234-56.",
+              "Наружную сторону крышки протереть составом."]
+    question = "Чем обработать внутреннюю поверхность кольца и наружную сторону крышки?"
+    assert not standards_match_operation("Используют состав по ГОСТ 1234-56, наружную сторону крышки "
+                                         "тоже протирают этим же составом.", question, quotes)
+    assert standards_match_operation("Внутреннюю поверхность кольца обработать составом по ГОСТ 1234-56. "
+                                     "Наружную сторону крышки протереть составом.", question, quotes)
