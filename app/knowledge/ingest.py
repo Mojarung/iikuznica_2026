@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pypdfium2 import PdfDocument, raw
 
-from app.knowledge.catalog import MANUALS, VISUALLY_VERIFIED, applicable_engines
+from app.knowledge.catalog import MANUALS, VISUALLY_VERIFIED, applicable_engines, reviewed_passages
 from app.knowledge.embeddings import MODEL_REVISION
 
 EXTRACTOR = "pdfium-lines-v6"
@@ -58,8 +58,8 @@ def metadata_digest(value):
 
 
 def review_metadata(manual_id, digest):
-    return [[page, asdict(passage)] for (key, page), passage in sorted(VISUALLY_VERIFIED.items())
-            if key == manual_id and passage.digest == digest]
+    return [[page, asdict(passage)] for page, passage in reviewed_passages(manual_id)
+            if passage.digest == digest]
 
 
 def compact(text):
@@ -139,8 +139,8 @@ def evidence(manual, number, digest, section, scope, window, slug):
     }
 
 
-def reviewed_evidence(manual, number, digest, lines):
-    proof = VISUALLY_VERIFIED.get((manual.id, number))
+def reviewed_evidence(manual, number, digest, lines, proof=None):
+    proof = proof or VISUALLY_VERIFIED.get((manual.id, number))
     if proof is None or proof.digest != digest:
         return None
     start = next((index for index, (line, _) in enumerate(lines) if proof.start in line.casefold()), None)
@@ -153,7 +153,8 @@ def reviewed_evidence(manual, number, digest, lines):
                    f"reviewed-{metadata_digest(asdict(proof))}")
     return hit | {"verified": True, "quality": "image_verified", "answer_text": proof.answer,
                   "fault_code": proof.fault_code, "topics": list(proof.topics),
-                  "bbox": proof.bbox or hit["bbox"]}
+                  "norm": asdict(proof.norm) if proof.norm else None,
+                  "quoted_lines": [start + 1, end + 1], "bbox": proof.bbox or hit["bbox"]}
 
 
 def page_fragments(manual, page, number, digest, section="", use_ocr=False):
@@ -212,8 +213,10 @@ def page_fragments(manual, page, number, digest, section="", use_ocr=False):
             if quality == "ocr_review":
                 continue
             fragments.append(evidence(manual, number, digest, title, scope, window, len(fragments)))
-    if quality == "text" and (reviewed := reviewed_evidence(manual, number, digest, lines)) is not None:
-        fragments.append(reviewed)
+    if quality == "text":
+        for page_number, proof in reviewed_passages(manual.id):
+            if page_number == number and (reviewed := reviewed_evidence(manual, number, digest, lines, proof)):
+                fragments.append(reviewed)
     status = {"status": "indexed" if fragments else "excluded", "letters": letters, "section": section}
     if not fragments:
         status["reason"] = "ocr_needs_visual_review" if quality == "ocr_review" else "applicability_or_layout_review"

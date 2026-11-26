@@ -97,3 +97,35 @@ def test_model_in_an_exclusion_is_not_an_affirmative_scope():
     assert applicable_engines(
         manual, "Для двигателя ЗМЗ-40904.10 не следует отворачивать заглушку."
     ) == ["ЗМЗ-40904.10"]
+
+
+@pytest.mark.parametrize(("manual_id", "page", "bounds"), [
+    ("yamz-236-re", 19, [("400", "700"), ("100", None)]),
+    ("yamz-536-re", 158, [("400", "635"), ("100", None)]),
+    ("yamz-236-rk", 267, [("400", "700")]),
+    ("zmz-5234-rk", 90, [(None, "0.3")]),
+    ("zmz-5234-rk", 65, [("0.85", "1.0")]),
+    ("zmz-5234-rk", 28, [("10", None)]),
+    ("zmz-4090-re-rk", 95, [("5", None)]),
+])
+def test_reviewed_norms_are_tied_to_lines_in_original_pdf(manual_id, page, bounds):
+    from app.knowledge.catalog import MANUALS
+    from app.knowledge.ingest import PdfDocument, page_fragments, pdf_lines, sha256_file
+
+    manual = MANUALS[manual_id]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires customer-provided manuals")
+    digest = sha256_file(path)
+    with PdfDocument(path) as document, closing(document[page - 1]) as pdf_page:
+        fragments, _ = page_fragments(manual, pdf_page, page, digest)
+        lines = [line for line, _ in pdf_lines(pdf_page)]
+
+    measured = [hit for hit in fragments if hit.get("norm")]
+    assert [(hit["norm"]["minimum"], hit["norm"]["maximum"]) for hit in measured] == bounds
+    for hit in measured:
+        first, last = hit["quoted_lines"]
+        assert hit["source_sha256"] == digest
+        assert hit["engine_scope"] == list(manual.engines)
+        assert hit["bbox"] and hit["verified"] and not hit["fault_code"]
+        assert hit["text"] == "\n".join(lines[first - 1:last])
