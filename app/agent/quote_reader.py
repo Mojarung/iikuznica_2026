@@ -12,6 +12,15 @@ from app.knowledge.catalog import MANUALS, applicable_engines
 from app.knowledge.retrieve import evidence_text, lexical_terms, phrase_score
 
 
+# Some PDF Symbol fonts expose plus-minus as a private-use codepoint.
+PDF_SYMBOLS = str.maketrans({"\uf0b1": "±"})
+TOLERANCE_SIGNS = ("±", "∓")
+
+
+def quote_text(quotes):
+    return "\n\n".join(f"«{quote.translate(PDF_SYMBOLS)}»" for quote in dict.fromkeys(quotes))
+
+
 class Span(BaseModel):
     fragment: int = Field(ge=1, le=16)
     first: int = Field(ge=1)
@@ -91,7 +100,7 @@ def render_selection(engine, question, fragments, selection):
             quotes.append(quote)
     if not evidence or not supports_requested_property({"answer_text": " ".join(quotes)}, question):
         return None
-    return {"kind": "evidence", "text": "\n\n".join(f"«{quote}»" for quote in quotes),
+    return {"kind": "evidence", "text": quote_text(quotes),
             "evidence": list(evidence.values())}
 
 
@@ -109,7 +118,7 @@ def locate_quote(text, quote):
     """Return the actual PDF text; allow only whitespace and hyphenation differences."""
     def indexed(value):
         chars, positions = [], []
-        for index, char in enumerate(value):
+        for index, char in enumerate(value.translate(PDF_SYMBOLS)):
             if char.isspace() or char == "\u00ad":
                 continue
             if char == "-" and value[index + 1:index + 2] == "\n":
@@ -378,6 +387,11 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
             if len(pages) != 1:
                 return None
             hit, quote = matches[0]
+        # Keep a tolerance on the same line when the proposed quote ends at its nominal value.
+        _, _, following = hit["text"].partition(quote)
+        tail = following.partition("\n")[0]
+        if tail.lstrip().translate(PDF_SYMBOLS).startswith(TOLERANCE_SIGNS):
+            quote += tail
         manual = MANUALS.get(hit.get("manual_id"))
         if mentioned_engines(quote) - {engine} and (
             not manual or applicable_engines(manual, quote, hit["pdf_page"]) != [engine]
@@ -410,7 +424,7 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
     comparison = compare_measured_difference(question, quotes)
     if support is not None:
         support.extend(exact_quotes)
-    quoted_text = "\n\n".join(f"«{quote}»" for quote in dict.fromkeys(exact_quotes))
+    quoted_text = quote_text(exact_quotes)
     angle_reference = re.compile(r"вертикальн\w*|горизонтальн\w*|относительно\s+\w+|(?:до|после)\s+[ВН]МТ", re.I)
     omitted_reference = (re.search(r"\d\s*[°º]", selection.answer)
                          and angle_reference.search(quotes) and not angle_reference.search(selection.answer))
@@ -419,9 +433,10 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
     omitted_bound = any(len(answer_numbers & numbers(" ".join(pair))) == 1 for pair in ranges)
     possible = r"\b(?:возможн\w*|может|могут|вероятн\w*|существует риск)\b"
     overstated = re.search(possible, quotes, re.I) and not re.search(possible, selection.answer, re.I)
+    has_tolerance = any(sign in quoted_text for sign in TOLERANCE_SIGNS)
     if comparison:
         text = comparison + "\n\n" + quoted_text
-    elif omitted_reference or omitted_bound or overstated or question_parts(question) or re.search(
+    elif has_tolerance or omitted_reference or omitted_bound or overstated or question_parts(question) or re.search(
         r"\b(?:отличить|различить|различаются|отличаются|сравни(?:ть|те)?)\b", question, re.I,
     ):
         # Keep both sides of the distinction, including their qualifiers.

@@ -95,6 +95,21 @@ def test_source_possibility_is_preserved_when_summary_turns_it_into_a_fact():
     assert quote in reply["text"]
 
 
+@pytest.mark.parametrize("symbol, display", [("±", "±"), ("\uf0b1", "±"), ("∓", "∓")])
+def test_tolerance_stays_with_the_nominal_value_even_if_the_model_cuts_the_quote(symbol, display):
+    engine = "ЯМЗ-536"
+    nominal = "Номинальное напряжение датчика — 12"
+    row = f"{nominal} {symbol} 0,2 В."
+    fragment = {"source_id": "sensor", "engine_scope": [engine], "text": row + "\nДалее указан ток."}
+    proposed = GroundedAnswer(answer="12 В.", passages=[{"fragment": 1, "quote": nominal}])
+    question = "Какое номинальное напряжение датчика?"
+    reply = ground_answer(engine, question, [fragment], proposed)
+    assert reply["text"] == f"«{nominal} {display} 0,2 В.»"
+    assert reply["evidence"][0]["quote"] == row
+    selection = Selection.model_validate({"citations": [{"fragment": 1, "first": 1, "last": 1}]})
+    assert render_selection(engine, question, [fragment], selection)["text"] == reply["text"]
+
+
 def test_reader_renders_exact_lines_from_two_sources():
     engine = "ЯМЗ-536"
     fragments = [
