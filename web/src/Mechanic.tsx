@@ -1,0 +1,296 @@
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  api, ApiError, type Check, checkDate, type Diagnosis, type Dialog, dialogPath, type Evidence,
+  outcome, post, type Profile, qualityLabel, scoreLabel, type Vehicle, type VehicleHistory, vehiclePath,
+} from "./api";
+import { SourcePage } from "./SourcePage";
+import { TicketPreview } from "./TicketPreview";
+
+type Selection = { vehicleId: string; sessionId: string; nonce: number };
+
+function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
+  const copy = outcome[diagnosis.status];
+  return <article className={`verdict verdict-${diagnosis.status}`}>
+    <div className="verdict-body">
+      <div className="verdict-mark" aria-hidden="true">{copy.icon}</div>
+      <div className="verdict-copy">
+        {diagnosis.anomaly_title && <p className="verdict-signal">{diagnosis.anomaly_title}</p>}
+        <h2>{copy.title}</h2>
+        <p>{diagnosis.description}</p>
+        {diagnosis.signal_quality === "warning" &&
+          <p className="signal-warning"><span aria-hidden="true">⚠</span> Запись с помехами</p>}
+      </div>
+    </div>
+    <div className="next-step"><strong>Следующий шаг</strong><span>{copy.next}</span></div>
+    <details className="diagnostic-info">
+      <summary>Показатели и качество записи</summary>
+      <dl className="metrics">
+        <div><dt>Оценка отклонения</dt><dd>{scoreLabel(diagnosis.anomaly_score)}</dd></div>
+        <div><dt>Уверенность модели</dt><dd>{scoreLabel(diagnosis.confidence)}</dd></div>
+        <div><dt>Качество сигнала</dt><dd>{qualityLabel[diagnosis.signal_quality]}</dd></div>
+        <div><dt>Версия модели</dt><dd>{diagnosis.model_version}</dd></div>
+        <div><dt>Источник результата</dt><dd>Mock ML · {diagnosis.session_id}</dd></div>
+        {diagnosis.anomaly_type && <div><dt>Код сигнала</dt><dd>{diagnosis.anomaly_type}</dd></div>}
+      </dl>
+    </details>
+  </article>;
+}
+
+function sourceFromLocation() {
+  const hash = window.location.hash;
+  if (!hash.startsWith("#source=")) return "";
+  return new URLSearchParams(hash.slice(1)).get("source") ?? "";
+}
+
+export function Mechanic({ profile, vehicles, selection }: {
+  profile: Profile;
+  vehicles: Vehicle[];
+  selection?: Selection;
+}) {
+  const storageKey = "mechanic-dialog:" + profile;
+  const [dialog, setDialog] = useState<Dialog>();
+  const [vehicleId, setVehicleId] = useState(vehicles[0]?.vehicle_id ?? "");
+  const [sessionId, setSessionId] = useState(vehicles[0]?.latest.session_id ?? "");
+  const [sessions, setSessions] = useState<Check[]>([]);
+  const [question, setQuestion] = useState("");
+  const [filter, setFilter] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(!selection && Boolean(sessionStorage.getItem(storageKey)));
+  const [sourceId, setSourceId] = useState(sourceFromLocation);
+  const actionLock = useRef(false);
+  const openingSource = useRef<HTMLButtonElement | null>(null);
+  const previousSelection = useRef<number | undefined>(undefined);
+  const context = vehicles.find((vehicle) => vehicle.vehicle_id === vehicleId);
+  const evidence = dialog?.messages.flatMap((message) => message.evidence ?? []) ?? [];
+  const source = evidence.find((item) => item.source_id === sourceId);
+
+  useEffect(() => {
+    const id = sessionStorage.getItem(storageKey);
+    if (!id || selection) return;
+    const controller = new AbortController();
+    api<Dialog>(profile, dialogPath(id), { signal: controller.signal })
+      .then((saved) => {
+        if (controller.signal.aborted) return;
+        setDialog(saved);
+        setVehicleId(saved.vehicle_id);
+        setSessionId(saved.session_id);
+      })
+      .catch((failure) => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && [403, 404].includes(failure.status)) {
+          sessionStorage.removeItem(storageKey);
+        } else {
+          setError(failure.message);
+        }
+      })
+      .finally(() => { if (!controller.signal.aborted) setRestoring(false); });
+    return () => controller.abort();
+  }, [profile, storageKey]); // Restore only on entry. Fleet selection starts a new context.
+
+  useEffect(() => {
+    if (!selection || selection.nonce === previousSelection.current) return;
+    previousSelection.current = selection.nonce;
+    choose(selection.vehicleId, selection.sessionId);
+    setRestoring(false);
+  }, [selection]);
+
+  useEffect(() => {
+    if (!vehicleId) return;
+    const controller = new AbortController();
+    setSessions([]);
+    api<VehicleHistory>(profile, vehiclePath(vehicleId), { signal: controller.signal })
+      .then((history) => {
+        if (controller.signal.aborted) return;
+        setSessions(history.sessions.slice().sort((a, b) => Date.parse(b.checked_at) - Date.parse(a.checked_at)));
+      })
+      .catch((failure) => { if (!controller.signal.aborted) setError(failure.message); });
+    return () => controller.abort();
+  }, [profile, vehicleId]);
+
+  const pendingId = dialog?.pending ? dialog.dialog_id : undefined;
+  useEffect(() => {
+    if (!pendingId) return;
+    const controller = new AbortController();
+    let timer: number;
+    const deadline = Date.now() + 20_000;
+    async function refresh() {
+      try {
+        const updated = await api<Dialog>(profile, dialogPath(pendingId!), { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setDialog((current) => current?.dialog_id === updated.dialog_id && updated.version >= current.version
+          ? { ...updated, pending: updated.pending && Date.now() < deadline } : current);
+        if (updated.pending && Date.now() < deadline) timer = window.setTimeout(refresh, 650);
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        setError((failure as Error).message);
+        setDialog((current) => current && current.dialog_id === pendingId ? { ...current, pending: false } : current);
+      }
+    }
+    timer = window.setTimeout(refresh, 650);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [pendingId, profile]);
+
+  useEffect(() => {
+    const onHistory = () => setSourceId(sourceFromLocation());
+    window.addEventListener("popstate", onHistory);
+    return () => window.removeEventListener("popstate", onHistory);
+  }, []);
+
+  useEffect(() => {
+    if (!sourceId && openingSource.current) openingSource.current.focus();
+  }, [sourceId]);
+
+  function choose(vid: string, sid: string) {
+    if (vid === vehicleId && sid === sessionId && dialog) return;
+    setVehicleId(vid);
+    setSessionId(sid);
+    setDialog(undefined);
+    setQuestion("");
+    setError("");
+    setSourceId("");
+    sessionStorage.removeItem(storageKey);
+    if (sourceFromLocation()) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+
+  async function act(endpoint: "diagnose" | "messages" | "ticket", text?: string) {
+    if (actionLock.current || dialog?.pending || !vehicleId || !sessionId) return;
+    actionLock.current = true;
+    setBusy(true);
+    setError("");
+    let active = dialog;
+    try {
+      if (!active) {
+        active = await api<Dialog>(profile, "/dialogs", post({ vehicle_id: vehicleId, session_id: sessionId }));
+        setDialog(active);
+        sessionStorage.setItem(storageKey, active.dialog_id);
+      }
+      const updated = await api<Dialog>(profile, dialogPath(active.dialog_id) + "/" + endpoint,
+        post({ version: active.version, ...(text !== undefined ? { question: text } : {}) }));
+      setDialog(updated);
+      if (endpoint === "messages") setQuestion("");
+    } catch (failure) {
+      setError((failure as Error).message);
+      if (failure instanceof ApiError && failure.status === 409 && active) {
+        const latest = await api<Dialog>(profile, dialogPath(active.dialog_id)).catch(() => undefined);
+        if (latest) setDialog(latest);
+      }
+    } finally {
+      actionLock.current = false;
+      setBusy(false);
+    }
+  }
+
+  function ask(event: FormEvent) {
+    event.preventDefault();
+    if (question.trim()) void act("messages", question.trim());
+  }
+
+  function openSource(entry: Evidence, opener: HTMLButtonElement) {
+    openingSource.current = opener;
+    window.history.pushState({ mechanicSource: true }, "", "#source=" + encodeURIComponent(entry.source_id));
+    setSourceId(entry.source_id);
+  }
+
+  function closeSource() {
+    if (window.history.state?.mechanicSource) window.history.back();
+    else {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      setSourceId("");
+    }
+  }
+
+  const visibleVehicles = vehicles.filter(({ vehicle_id, garage_no }) =>
+    !filter.trim() || (vehicle_id + " " + garage_no).toLowerCase().includes(filter.toLowerCase().trim())
+      || vehicle_id === vehicleId);
+  const visibleChecks = sessions.length ? sessions
+    : context ? [context.latest] : [];
+  const locked = restoring || busy;
+  return <>
+    <section hidden={Boolean(source)} aria-label="Диалог диагностики">
+      <div className="page-heading">
+        <h1>Диагностика двигателя</h1>
+        {context && <p>{context.model || context.make}
+          <span aria-hidden="true"> · </span><strong>{context.engine_model}</strong></p>}
+      </div>
+      <div className="work-layout">
+        <aside className="panel context-panel" aria-labelledby="context-title">
+          <h2 id="context-title">Проверка</h2>
+          <label>Поиск машины
+            <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)}
+              placeholder="Госномер или гаражный номер" disabled={locked}/>
+          </label>
+          <div className="context-field">
+            <label htmlFor="vehicle-select">Машина</label>
+            <select id="vehicle-select" value={vehicleId} disabled={locked || !vehicles.length} onChange={(event) => {
+              const selected = vehicles.find((vehicle) => vehicle.vehicle_id === event.target.value);
+              if (selected) choose(selected.vehicle_id, selected.latest.session_id);
+            }}>
+              {visibleVehicles.map((vehicle) => <option key={vehicle.vehicle_id} value={vehicle.vehicle_id}>
+                {vehicle.vehicle_id} · {vehicle.garage_no}
+              </option>)}
+            </select>
+          </div>
+          <div className="context-field">
+            <label htmlFor="check-select">Дата проверки</label>
+            <select id="check-select" value={sessionId} disabled={locked || !visibleChecks.length}
+              onChange={(event) => choose(vehicleId, event.target.value)}>
+              {visibleChecks.map((check) => <option key={check.session_id} value={check.session_id}>
+                {checkDate(check.checked_at)} · {check.session_id}
+              </option>)}
+            </select>
+          </div>
+          <button className="primary diagnose-button" type="button" disabled={locked || dialog?.pending || !sessionId}
+            onClick={() => void act("diagnose")}>Получить результат диагностики</button>
+        </aside>
+        <div className="dialog-column">
+          <div aria-live="polite" aria-atomic="true">
+            {dialog?.diagnosis && <Verdict diagnosis={dialog.diagnosis}/>}
+          </div>
+          <section className="panel chat-panel" aria-labelledby="dialog-title">
+            <div className="section-header"><h2 id="dialog-title">Диалог</h2>
+              {context && <span className="context-label">{context.vehicle_id} · {sessionId}</span>}
+            </div>
+            <div className="messages" role="log" aria-label="Сообщения диалога">
+              {dialog?.messages.filter((message) => message.kind !== "verdict" || !dialog.diagnosis)
+                .map((message, index) => <article
+                  className={`message message-${message.role}`} key={index}>
+                  <p>{message.text}</p>
+                  {(message.evidence ?? []).map((entry) =>
+                    <button type="button" className="source-card" key={entry.source_id}
+                      onClick={(event) => openSource(entry, event.currentTarget)}>
+                      <span className="source-title">Основание</span>
+                      <strong>{entry.manual} · PDF {entry.pdf_page}</strong>
+                      <span className="source-excerpt">{entry.text}</span>
+                    </button>)}
+                </article>)}
+            </div>
+            {!(dialog?.messages.length || dialog?.diagnosis) &&
+              <p className="muted">Запросите диагностику или задайте вопрос по выбранному двигателю.</p>}
+            <div className="request-state" role="status">
+              {restoring ? "Восстанавливаем диалог…" : busy ? "Выполняем запрос…" :
+                dialog?.pending ? "Ищем основания в руководствах…" : ""}
+            </div>
+            {error && <p className="error" role="alert">{error}</p>}
+            <form className="question-form" onSubmit={ask}>
+              <label htmlFor="question" className="sr-only">Вопрос механику</label>
+              <input id="question" type="text" inputMode="text" enterKeyHint="send" maxLength={1500}
+                placeholder="Вопрос по двигателю" autoComplete="off" value={question}
+                onChange={(event) => setQuestion(event.target.value)} disabled={restoring}/>
+              <button type="submit" className="primary" disabled={locked || dialog?.pending || !question.trim() || !sessionId}>Отправить</button>
+            </form>
+            {dialog?.diagnosis?.status === "anomaly" && !dialog.ticket &&
+              <button className="secondary create-ticket" disabled={locked || dialog.pending} type="button"
+                onClick={() => void act("ticket")}>Создать заявку</button>}
+          </section>
+          {dialog?.ticket && <TicketPreview key={dialog.ticket.id} profile={profile}
+            dialogId={dialog.dialog_id} ticket={dialog.ticket} evidence={evidence}
+            openSource={openSource}
+            onChange={(ticket) => setDialog((current) => current?.dialog_id === dialog.dialog_id ? { ...current, ticket } : current)}/>}
+        </div>
+      </div>
+    </section>
+    {source && dialog && <SourcePage profile={profile} dialogId={dialog.dialog_id}
+      source={source} back={closeSource}/>}
+  </>;
+}
