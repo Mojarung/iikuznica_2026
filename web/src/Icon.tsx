@@ -1,0 +1,12 @@
+const paths = {
+  pulse: "M2 12h5l3-8 4 16 3-8h5",
+  fleet: "M3 6h11v10H3z M14 9h4l3 4v3h-7 M5 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M15 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+  person: "M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0 M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2",
+  chief: "M12 3 4 6v6c0 4.6 3.2 7.2 8 10 4.8-2.8 8-5.4 8-10V6z M8.5 12l2.5 2.5 4.5-5",
+  search: "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0 M15 15l6 6",
+  down: "m6 9 6 6 6-6",
+  diagonal: "M6 18 18 6 M6 6h12v12",
+};
+export function Icon({name}: {name: keyof typeof paths}) {
+  return <svg className="ui-icon" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]}/></svg>;
+}

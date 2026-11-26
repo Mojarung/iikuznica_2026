@@ -15,9 +15,10 @@
 .register-filters button[aria-pressed=true] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .register-filters button[aria-pressed=true] span { color: var(--on-accent); }
 .register-search { flex: 0 1 310px; display:flex; gap: 12px; align-items:center; padding-inline:12px; background: var(--register-panel); border:1px solid var(--register-rule); border-radius:8px; }
-.register-search i { width:13px; height:13px; border:1.5px solid var(--muted); border-radius:50%; position:relative; flex:none; }
-.register-search i::after { content:""; position:absolute; right:-5px; bottom:-2px; width:6px; height:1.5px; transform:rotate(45deg); background:var(--muted); }
-.register-search input { background: transparent; color:var(--ink); border:0; min-width:0; width:100%; min-height:42px; padding:0; }
+.register-search { background:var(--surface); }
+.register-search:focus-within { outline:2px solid var(--accent); outline-offset:1px; }
+.register-search .ui-icon { color:var(--muted); }
+.register-search input[type=search] { flex:1; width:100%; min-width:0; height:44px; padding:0; background:transparent; border:0; outline:none; box-shadow:none; color:var(--ink); }
 .register-layout { display:grid; align-items:start; grid-template-columns:minmax(0,1fr); gap:16px; }
 .register-layout[data-detail=true] { grid-template-columns: minmax(0,1.55fr) minmax(290px,1fr); }
 .register-ledger,.register-drawer { min-width:0; border:1px solid var(--register-rule); border-radius:14px; background:var(--register-panel); }

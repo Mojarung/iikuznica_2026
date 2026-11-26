@@ -1,3 +1,5 @@
+import { useReveal } from "./useReveal";
+import { Icon } from "./Icon";
 import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, type FleetSummary, type Profile } from "./api";
@@ -13,6 +15,7 @@ function App() {
     sessionStorage.getItem("mechanic-profile") === "chief" ? "chief" : "mechanic"
   );
   const [view, setView] = useState<Workspace>("mechanic");
+  const workspace = useReveal<HTMLElement>(view);
   const [summary, setSummary] = useState<FleetSummary>();
   const [loadError, setLoadError] = useState("");
   const [selection, setSelection] = useState<{ vehicleId: string; sessionId: string; nonce: number }>();
@@ -44,16 +47,16 @@ function App() {
     <a className="skip-link" href="#main-content">К рабочему месту</a>
     <header className="garage-top">
       <div className="garage-shell">
-        <div className="garage-brand"><span className="garage-emblem" aria-hidden="true">М</span><span>Цифровой механик</span></div>
+        <div className="garage-brand"><span className="garage-emblem" aria-hidden="true"><img className="mechanic-mark" src="/mechanic-mark.png" alt=""/></span><span>Цифровой механик</span></div>
         <nav className="garage-nav ui-tabs" aria-label="Разделы">
           <button className="ui-tab" aria-current={view === "mechanic" ? "page" : undefined} onClick={() => setView("mechanic")}>
-            <span aria-hidden="true">⌁</span> Диагностика</button>
+            <Icon name="pulse"/> Диагностика</button>
           <button className="ui-tab" aria-current={view === "fleet" ? "page" : undefined} onClick={() => setView("fleet")}>
-            <span aria-hidden="true">▦</span> Парк</button>
+            <Icon name="fleet"/> Парк</button>
         </nav>
         <button className="role-trigger" popoverTarget="role-switcher" aria-label="Сменить роль">
-          <span className="role-avatar" aria-hidden="true">{profile === "chief" ? "ГМ" : "М"}</span>
-          <span>{profile === "chief" ? "Главный механик" : "Механик"}</span><span aria-hidden="true">⌄</span>
+          <span className="role-avatar" aria-hidden="true"><Icon name={profile === "chief" ? "chief" : "person"}/></span>
+          <span>{profile === "chief" ? "Главный механик" : "Механик"}</span><Icon name="down"/>
         </button>
         <div popover="auto" id="role-switcher" className="role-menu">
           {(["mechanic","chief"] as const).map(role => <button key={role} aria-pressed={profile === role}
@@ -62,7 +65,7 @@ function App() {
         </div>
       </div>
     </header>
-    <main id="main-content" className="garage-canvas">
+    <main ref={workspace} id="main-content" className="garage-canvas">
       {loadError && <div className="alert" role="alert">
         <span>{loadError}</span><button className="secondary" onClick={() => void reloadFleet()}>Повторить</button>
       </div>}
