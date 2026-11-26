@@ -1,0 +1,15 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.codegraph/
+.fast/
+materials/
+prepared/
+node_modules/
+dist/
+playwright-report/
+test-results/
+/vendor/neurodvs/data/vehicles.json
+/vendor/neurodvs/data/fault_types.json
+/vendor/neurodvs/data/reviewed_descriptions.json

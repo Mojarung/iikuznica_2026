@@ -1,0 +1,347 @@
+import httpx
+import pytest
+
+
+class Manuals:
+    def search(self, fleet_id, engine, question, **kwargs):
+        page = 31 if engine == "ЯМЗ-236М2" else 173
+        return [{
+            "source_id": f"page-{page}", "manual_id": f"manual-{page}",
+            "manual": f"РЭ {engine}", "revision": "1", "pdf_page": page,
+            "engine_scope": [engine], "section": "Клапанный механизм",
+            "text": "Регулировку зазоров выполняют на холодном двигателе.",
+            "bbox": None, "verified": True, "fault_code": "F01",
+            "answer_text": "Регулировку зазоров выполняют на холодном двигателе.",
+        }]
+
+
+def test_button_diagnoses_fixture_then_searches_scoped_manual():
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    calls = []
+
+    def service(request):
+        calls.append((request.url.host, request.url.path))
+        return httpx.Response(200, json={
+            "vehicle_id": "B418HK98", "session_id": "S-0009", "status": "anomaly",
+            "anomaly_type": "F01", "anomaly_title": "Клапанный механизм",
+            "anomaly_score": 0.90, "confidence": 0.82, "signal_quality": "warning",
+            "description": "Слышен стук.", "model_version": "mock-v1",
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(service)) as client:
+        agent = Agent(Settings(ml_url="http://alternate-ml"), client, Manuals())
+        result = agent.turn("diagnose", fleet_id="demo", vehicle_id="B418HK98",
+                            session_id="S-0009", engine="ЯМЗ-236М2")
+        assert calls == [("alternate-ml", "/diagnose")]
+        assert result["diagnosis"]["status"] == "anomaly"
+        assert "помех" in result["reply"]["text"]
+        result = agent.turn("automatic", fleet_id="demo", vehicle_id="B418HK98",
+                            session_id="S-0009", engine="ЯМЗ-236М2", diagnosis=result["diagnosis"])
+        assert result["reply"]["evidence"][0]["pdf_page"] == 31
+
+
+@pytest.mark.parametrize(("engine", "page"), [("ЯМЗ-236М2", 31), ("ЯМЗ-536", 173)])
+def test_reference_routes_without_call_to_ml(engine, page):
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    def unexpected(request):
+        pytest.fail(f"unexpected HTTP request {request.url.path}")
+
+    with httpx.Client(transport=httpx.MockTransport(unexpected)) as client:
+        agent = Agent(Settings(), client, Manuals())
+        result = agent.turn("question", fleet_id="demo", vehicle_id="B418HK98",
+                            session_id="S-0009", engine=engine, question="Как проверить зазор клапанов?")
+        assert result["tool"] == "search_manuals"
+        assert result["reply"]["evidence"][0]["pdf_page"] == page
+
+
+def test_unsupported_driving_permission_is_refused():
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    with httpx.Client() as client:
+        agent = Agent(Settings(), client, Manuals())
+        result = agent.turn("question", fleet_id="demo", vehicle_id="B418HK98",
+                            session_id="S-0009", engine="ЯМЗ-236М2", question="Можно перегнать машину?")
+        assert "недостаточно" in result["reply"]["text"]
+        assert "дефектовк" in result["reply"]["text"]
+        assert not result["reply"].get("evidence")
+
+
+@pytest.mark.parametrize(("engine", "question", "requested"), [
+    ("ЯМЗ-236М2", "Какой зазор клапанов на ЯМЗ‑536?", "ЯМЗ-536"),
+    ("ЯМЗ-236М2", "Какой тепловой зазор клапанов на 536-м?", "ЯМЗ-536"),
+    ("ЯМЗ-536", "Как выставить зазор клапанов на YaMZ 236 M2?", "ЯМЗ-236М2"),
+    ("ЗМЗ-40904.10", "Какие свечи подходят на ЗМЗ 40905.10?", "ЗМЗ-40905.10"),
+    ("ЯМЗ-536", "Проверить зазор двигателя ЯМЗ‑238М2", "ЯМЗ-238М2"),
+])
+def test_explicit_engine_must_match_before_model_or_search(engine, question, requested):
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    class ForbiddenTools:
+        def invoke(self, *args):
+            pytest.fail("the model must not resolve a vehicle scope conflict")
+
+        def search(self, *args):
+            pytest.fail("search must not run on a conflicting engine")
+
+    with httpx.Client() as client:
+        agent = Agent(Settings(llm_model=None), client, ForbiddenTools())
+        agent.selector = ForbiddenTools()
+        result = agent.turn("question", fleet_id="demo", vehicle_id="B418HK98",
+                            session_id="S-0009", engine=engine, question=question)
+    assert result["tool"] == "refuse"
+    assert engine in result["reply"]["text"]
+    assert requested in result["reply"]["text"]
+    assert result["reply"]["evidence"] == []
+
+
+@pytest.mark.parametrize("question", [
+    "Какое давление масла при проверке клапанов?",
+    "Как отрегулировать зазор редукционного клапана?",
+    "Сколько миллиметров зазор клапанов на работающем двигателе?",
+])
+def test_verified_paragraph_must_answer_the_actual_question(question):
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    with httpx.Client() as client:
+        result = Agent(Settings(llm_model=None), client, Manuals()).turn(
+            "question", fleet_id="demo", vehicle_id="B418HK98", session_id="S-0009",
+            engine="ЯМЗ-236М2", question=question,
+        )
+    assert "достаточн" in result["reply"]["text"]
+    assert result["reply"]["evidence"] == []
+
+
+def test_model_cannot_create_draft_for_a_reference_question():
+    from types import SimpleNamespace
+
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    class MisroutedModel:
+        def invoke(self, _messages):
+            return SimpleNamespace(tool_calls=[{"name": "prepare_ticket", "args": {}}])
+
+    with httpx.Client() as client:
+        agent = Agent(Settings(llm_model=None), client, Manuals())
+        agent.selector = MisroutedModel()
+        result = agent.turn(
+            "question", fleet_id="demo", vehicle_id="B418HK98", session_id="S-0009",
+            engine="ЯМЗ-236М2", question="Как проверить зазор клапанов?",
+        )
+    assert result["tool"] == "search_manuals"
+    assert result["reply"]["evidence"][0]["pdf_page"] == 31
+
+
+@pytest.mark.parametrize("question", [
+    "Не проводи диагностику, какой зазор клапанов?",
+    "Почему нельзя повторить диагностику?",
+    "Проведи диагностику? Нет, только какой зазор клапанов?",
+])
+def test_discussing_diagnosis_does_not_call_mock_ml(question):
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    def unexpected(_request):
+        pytest.fail("this question does not authorize a diagnostic run")
+
+    with httpx.Client(transport=httpx.MockTransport(unexpected)) as client:
+        result = Agent(Settings(llm_model=None), client, Manuals()).turn(
+            "question", fleet_id="demo", vehicle_id="B418HK98", session_id="S-0009",
+            engine="ЯМЗ-236М2", question=question,
+        )
+    assert result["tool"] == "search_manuals"
+
+
+def test_history_is_only_selected_for_comparisons_of_vehicle_diagnoses():
+    from app.api.sessions import history_reply
+
+    result = history_reply(
+        None, {"diagnosis": {"status": "anomaly"}, "engine": "ЯМЗ-236М2"},
+        "Сравни зазоры клапанов ЯМЗ-236М2 и ЯМЗ-536",
+    )
+    assert result is None
+
+
+@pytest.mark.parametrize(("start_line", "end_line", "expected"), [(2, 2, True), (3, 3, False), (2, 9, False)])
+def test_extractive_answer_uses_real_lines_and_the_requested_measurement(start_line, end_line, expected):
+    from types import SimpleNamespace
+
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    class TextManual:
+        def search(self, *args):
+            return [{
+                "source_id": "cooling", "manual_id": "manual-31", "manual": "РЭ ЯМЗ-236М2",
+                "pdf_page": 4, "engine_scope": ["ЯМЗ-236М2"], "quality": "text_layer",
+                "text": "Система смазки\nМасляный насос шестерёнчатый, двухсекционный.\n"
+                        "Номинальное давление масла при 2300 об/мин — 400 кПа.",
+            }]
+
+    class Picker:
+        def invoke(self, _messages, **_kwargs):
+            return SimpleNamespace(passage=1, start_line=start_line, end_line=end_line)
+
+    with httpx.Client() as client:
+        agent = Agent(Settings(llm_model=None), client, TextManual())
+        agent.citation_picker = Picker()
+        result = agent.turn(
+            "question", fleet_id="demo", vehicle_id="B418HK98", session_id="S-0009",
+            engine="ЯМЗ-236М2", question="Как устроен масляный насос?",
+        )["reply"]
+    assert ("Масляный насос шестерёнчатый" in result["text"]) is expected
+    assert "400" not in result["text"]
+    if expected:
+        assert result["evidence"][0]["quoted_lines"] == [2, 2]
+
+
+def test_unreviewed_pressure_at_wrong_conditions_is_never_an_answer():
+    from app.agent.evidence import ReferenceChoice, cited_excerpt
+
+    evidence = [{"source_id": "oil", "text": "Номинальное давление масла при 2300 об/мин — 400 кПа."}]
+    assert cited_excerpt(
+        "ЯМЗ-236М2", "Какое минимальное давление масла на холостом ходу?", evidence,
+        ReferenceChoice(passage=1, start_line=1, end_line=1),
+    ) is None
+
+
+def test_location_reply_selects_scoped_lines_from_a_lower_ranked_page_without_llm():
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    def page(name, number, text, engine="ЗМЗ-40904.10"):
+        return dict(source_id=name, manual_id="zmz-4090-re-rk", manual="РЭ ЗМЗ",
+                    pdf_page=number, engine_scope=[engine], quality="text_layer", text=text)
+
+    class Manuscript:
+        def search(self, *_):
+            return [
+                page("distractor", 24, "Датчик расхода воздуха и фильтр приведены в перечне деталей."),
+                page("wrong-engine", 81, "ДМРВ находится перед воздушным фильтром.", "ЗМЗ-40905.10"),
+                page("answer", 82, "Система управления\n1. ДМРВ измеряет массовый расход воздуха.\n"
+                     "ДМРВ располагается на входе впускного тракта после воздушного фильтра.\n"
+                     "2. Датчик кислорода расположен в выпускном тракте."),
+            ]
+
+    with httpx.Client() as client:
+        result = Agent(Settings(llm_model=None), client, Manuscript()).turn(
+            "question", fleet_id="demo", vehicle_id="A", session_id="S",
+            engine="ЗМЗ-40904.10", question="Где искать ДМРВ относительно корпуса воздушного фильтра?",
+        )["reply"]
+    proof = result["evidence"][0]
+    assert proof["source_id"] == "answer"
+    assert proof["quoted_lines"] == [3, 3]
+    assert "после воздушного фильтра" in result["text"]
+    assert "выпускном тракте" not in result["text"]
+
+
+def test_reviewed_fact_is_bound_to_its_subject_and_engine():
+    from app.agent.evidence import make_reply
+
+    fact = {
+        "source_id": "rated-temp", "engine_scope": ["ЯМЗ-236М2"], "verified": True,
+        "answer_text": "Для работающего двигателя температура охлаждающей жидкости 75–100 °С.",
+        "topics": ["температур", "охлаждающ"],
+    }
+    reply = make_reply("ЯМЗ-236М2", [fact], "Какова температура охлаждающей жидкости?")
+    assert reply["evidence"] == [fact] and "75–100 °С" in reply["text"]
+    assert not make_reply("ЯМЗ-536", [fact], "Какова температура охлаждающей жидкости?")["evidence"]
+    assert not make_reply("ЯМЗ-236М2", [fact], "Какова температура масла?")["evidence"]
+
+
+@pytest.mark.parametrize(("question", "answered"), [
+    ("Какое давление масла у прогретого двигателя на номинальных оборотах?", True),
+    ("Какое давление масла у прогретого двигателя на холостом ходу?", False),
+    ("Какое давление масла у холодного двигателя на номинальных оборотах?", False),
+    ("Какое давление масла у прогретого двигателя?", False),
+    ("Какое давление масла у прогретого двигателя на номинальных и холостых оборотах?", False),
+])
+def test_structured_norm_requires_its_verified_conditions(question, answered):
+    from app.agent.evidence import make_reply
+
+    fact = {
+        "source_id": "rated-pressure", "engine_scope": ["ЯМЗ-236М2"], "verified": True,
+        "topics": ["давлен", "масл"],
+        "norm": {"parameter": "Давление масла", "minimum": "410", "maximum": "620", "unit": "кПа",
+                 "condition": "прогретый двигатель, номинальные обороты",
+                 "requires": ["прогрет", "номинальн"], "excludes": ["холост", "холодн"]},
+    }
+    reply = make_reply("ЯМЗ-236М2", [fact], question)
+    assert ("410–620 кПа" in reply["text"]) is answered
+    if answered:
+        assert fact["norm"]["condition"] in reply["text"]
+        assert reply["evidence"][0]["source_id"] == "rated-pressure"
+
+
+def test_only_own_dialog_can_supply_subject_for_a_temperature_follow_up(pg):
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.fleet.seed import read_fleet, seed_fleet
+    from app.main import create_app
+
+    with pg.connection() as connection:
+        seed_fleet(connection, "demo", read_fleet(Path("vendor/neurodvs/data/vehicles.json")))
+    selection = {"vehicle_id": "B418HK98", "session_id": "S-0009"}
+    with TestClient(create_app(Settings(llm_model=None), pool=pg, knowledge=Manuals())) as client:
+        first = client.post("/api/dialogs", json=selection).json()
+        second = client.post("/api/dialogs", json=selection).json()
+        url = f"/api/dialogs/{first['dialog_id']}/messages"
+        answer = client.post(url, json={"version": first["version"],
+                                        "question": "Как проверить зазор клапанов?"}).json()
+        follow_up = client.post(url, json={"version": answer["version"], "question": "А на прогретом?"}).json()
+        independent = client.post(
+            f"/api/dialogs/{second['dialog_id']}/messages",
+            json={"version": second["version"], "question": "А на прогретом?"},
+        ).json()
+    assert follow_up["messages"][-1]["evidence"][0]["pdf_page"] == 31
+    assert not independent["messages"][-1].get("evidence")
+
+
+def test_reopen_resumes_interrupted_automatic_search_without_another_ml_call(pg, monkeypatch):
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from app.api import sessions as routes
+    from app.config import Settings
+    from app.fleet.seed import read_fleet, seed_fleet
+    from app.main import create_app
+
+    fleet = read_fleet(Path("vendor/neurodvs/data/vehicles.json"))
+    with pg.connection() as connection:
+        seed_fleet(connection, "demo", fleet)
+    saved_session = next(s for v in fleet for s in v.sessions if s.session_id == "S-0009")
+    calls = []
+
+    def ml(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json=saved_session.model_dump(mode="json", exclude={"checked_at"}))
+
+    original_task = routes.automatic_evidence
+    monkeypatch.setattr(routes, "automatic_evidence", lambda *_: None)
+    with httpx.Client(transport=httpx.MockTransport(ml)) as http:
+        with TestClient(create_app(Settings(llm_model=None), pool=pg, knowledge=Manuals(), http=http)) as client:
+            dialog = client.post("/api/dialogs", json={"vehicle_id": "B418HK98", "session_id": "S-0009"}).json()
+            url = f"/api/dialogs/{dialog['dialog_id']}"
+            initial = client.post(url + "/diagnose", json={"version": dialog["version"]}).json()
+        assert initial["pending"] and initial["diagnosis"]["status"] == "anomaly"
+        monkeypatch.setattr(routes, "automatic_evidence", original_task)
+        with pg.connection() as connection:
+            connection.execute("UPDATE dialogs SET updated_at = now() - interval '1 minute' WHERE dialog_id = %s",
+                               (dialog["dialog_id"],))
+        with TestClient(create_app(Settings(llm_model=None), pool=pg, knowledge=Manuals(), http=http)) as client:
+            client.get(url).raise_for_status()
+            restored = client.get(url).json()
+    assert not restored["pending"]
+    assert restored["messages"][-1]["evidence"][0]["pdf_page"] == 31
+    assert calls == ["/diagnose"]
