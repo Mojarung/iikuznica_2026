@@ -100,6 +100,82 @@ def test_ticket_operations_use_only_current_scoped_manual_quote(ticket_dialog, p
         assert conn.execute("SELECT count(*) AS count FROM ticket_outbox").fetchone()["count"] == 0
 
 
+def test_suggested_priority_can_be_changed_and_confirmed(ticket_dialog, pg):
+    client, url, set_diagnosis = ticket_dialog
+    set_diagnosis(DIAGNOSIS | {"anomaly_score": 0.85})
+    draft = client.post(url, json={"version": 1}).json()["ticket"]
+    assert draft["urgency"] == "high"
+    revised = client.patch(url, json={key: draft[key] for key in (
+        "version", "conclusion", "operations", "spare_parts",
+    )} | {"urgency": "low"})
+    assert revised.status_code == 200
+    confirmed = client.post(url + "/confirm", json={
+        "version": revised.json()["version"], "warning_acknowledged": True, "dialog_version": 1,
+    })
+    assert confirmed.status_code == 200
+    assert confirmed.json()["urgency"] == "low"
+
+
+@pytest.mark.parametrize(("code", "score", "urgency"), [
+    ("F02", 0.51, "high"), ("F03", 0.90, "high"),
+    ("F11", 0.849, "low"), ("F11", 0.85, "medium"), ("F01", 0.849, "medium"),
+])
+def test_urgency_uses_base_criticality_and_at_most_one_step(code, score, urgency):
+    from app.tickets.service import suggest_urgency
+
+    assert suggest_urgency(code, score) == urgency
+
+
+def test_diesel_fault_on_petrol_vehicle_is_model_error_without_manual_search_or_ticket(pg):
+    import httpx
+
+    from app.config import Settings
+    from app.fleet.seed import read_fleet, seed_fleet
+    from app.main import create_app
+
+    fleet = read_fleet(Path("vendor/neurodvs/data/vehicles.json"))
+    vehicle = next(vehicle for vehicle in fleet if vehicle.vehicle_id == "Y652CK98")
+    session = next(session for session in vehicle.sessions if session.session_id == "S-0132")
+    with pg.connection() as conn:
+        seed_fleet(conn, "demo", [vehicle])
+
+    class NoManualSearch:
+        def search(self, *_args, **_kwargs):
+            pytest.fail("A model error cannot start a search for fault evidence")
+
+    def ml(request):
+        assert request.url.path == "/diagnose"
+        return httpx.Response(200, json=session.model_dump(mode="json", exclude={"checked_at"}))
+
+    with httpx.Client(transport=httpx.MockTransport(ml)) as http:
+        app = create_app(Settings(llm_model=None), pool=pg, knowledge=NoManualSearch(), http=http)
+        with TestClient(app) as client:
+            selection = {"vehicle_id": vehicle.vehicle_id, "session_id": session.session_id}
+            dialog = client.post("/api/dialogs", json=selection).json()
+            url = f"/api/dialogs/{dialog['dialog_id']}"
+            checked = client.post(url + "/diagnose", json={"version": dialog["version"]})
+            assert checked.status_code == 200
+            result = checked.json()
+            warning = result["diagnosis"]["model_conflict"]
+            assert "Ошибка модели" in warning and "ЗМЗ-5234.10" in warning and "F08" in warning
+            assert "Повторите проверку" in warning and "очную дефектовку" in warning
+            assert result["diagnosis"]["anomaly_type"] == "F08" and not result["pending"]
+            assert result["messages"] == [{"role": "assistant", "kind": "verdict", "text": warning}]
+            assert client.get(url).json()["diagnosis"]["model_conflict"] == warning
+            history = client.get("/api/fleet/Y652CK98").json()
+            history_check = next(check for check in history["sessions"] if check["session_id"] == "S-0132")
+            assert history_check["model_conflict"] == warning
+            for path in ("/ticket", "/ticket/confirm"):
+                response = client.post(url + path, json={"version": result["version"]})
+                assert response.status_code == 422
+                assert response.json()["detail"] == warning
+            chat = client.post(url + "/messages", json={"version": result["version"], "question": "Создай заявку"}).json()
+            assert chat["ticket"] is None and chat["messages"][-1]["text"] == warning
+    with pg.connection() as conn:
+        for table in ("tickets", "ticket_outbox"):
+            assert conn.execute(f"SELECT count(*) AS count FROM {table}").fetchone()["count"] == 0
+
+
 @pytest.mark.parametrize("diagnosis", [
     DIAGNOSIS | {"status": "check_failed", "signal_quality": "bad", "confidence": None},
     DIAGNOSIS | {"confidence": 0.49},

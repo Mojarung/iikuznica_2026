@@ -42,7 +42,8 @@ function Trend({ checks }: { checks: Check[] }) {
   const points = recent.map((check, i) => ({
     check,
     x: recent.length === 1 ? 50 : 4 + i * 92 / (recent.length - 1),
-    y: check.status === "check_failed" || check.anomaly_score === null ? null : 100 - check.anomaly_score * 100,
+    y: check.model_conflict || check.status === "check_failed" || check.anomaly_score === null
+      ? null : 100 - check.anomaly_score * 100,
   }));
   return <section className="register-trend" aria-label="Оценка отклонения">
     <h3>Оценка отклонения</h3>
@@ -64,6 +65,7 @@ function Trend({ checks }: { checks: Check[] }) {
     </div>
     {recent.some(c => c.signal_quality === "warning") && <p>◉ Запись с помехами</p>}
     {recent.some(c => c.status === "check_failed") && <p>× Пропуск записи</p>}
+    {recent.some(c => c.model_conflict) && <p>× Ошибка модели исключена из сравнения</p>}
   </section>;
 }
 export function Fleet({ profile, summary, reload, openCheck }: {
@@ -242,8 +244,9 @@ export function Fleet({ profile, summary, reload, openCheck }: {
               {checks.slice().reverse().map(check => <li key={check.session_id}>
                 <div><button className="register-session" type="button" onClick={() => openCheck(vehicleId, check.session_id)}>{check.session_id}</button>
                 <time dateTime={check.checked_at}>{checkDate(check.checked_at)}</time></div>
-                <p>{outcome[check.status].title} · {qualityLabel[check.signal_quality]}</p>
-                <small>{check.status === "check_failed" ? "Повторить запись" : `Оценка ${scoreLabel(check.anomaly_score)} · уверенность ${scoreLabel(check.confidence)}`}</small>
+                <p>{check.model_conflict ? "Ошибка модели" : outcome[check.status].title} · {qualityLabel[check.signal_quality]}</p>
+                <small>{check.model_conflict || (check.status === "check_failed" ? "Повторить запись"
+                  : `Оценка ${scoreLabel(check.anomaly_score)} · уверенность ${scoreLabel(check.confidence)}`)}</small>
               </li>)}
             </ol>
             <section className="register-detailblock"><h3>Заявки на дефектовку</h3>

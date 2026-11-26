@@ -17,17 +17,18 @@ import "./chat.css";
 type Selection = { vehicleId: string; sessionId: string; nonce: number };
 
 function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
-  const copy = outcome[diagnosis.status];
+  const copy = outcome[diagnosis.model_conflict ? "check_failed" : diagnosis.status];
   const unusable = unusableDiagnosis(diagnosis);
   const [expanded, setExpanded] = useState(false);
   const metricsId = useId();
-  return <article className={`garage-result garage-result--${diagnosis.status}`}>
+  return <article className={`garage-result garage-result--${diagnosis.model_conflict ? "check_failed" : diagnosis.status}`}>
     <div className="garage-result-main">
       <span className="garage-indicator" aria-hidden="true">{copy.icon}</span>
       <div>
         <h2>{unusable ?? copy.title}</h2>
         {!unusable && diagnosis.anomaly_title && <strong>Инженерная гипотеза — {diagnosis.anomaly_title}</strong>}
-        {unusable ? <p>По этой записи нельзя сделать вывод о двигателе или оформить заявку.
+        {diagnosis.model_conflict ? <p>{diagnosis.model_conflict}</p>
+          : unusable ? <p>По этой записи нельзя сделать вывод о двигателе или оформить заявку.
           {diagnosis.confidence !== null && diagnosis.confidence < confidenceMinimum
             && <> Минимальная уверенность для вывода — {scoreLabel(confidenceMinimum)}.</>}
         </p>
@@ -35,7 +36,8 @@ function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
         {diagnosis.signal_quality === "warning" && <p className="garage-caution">⚠ Запись с помехами</p>}
       </div>
     </div>
-    <div className="garage-next"><strong>Следующий шаг</strong><p>{unusable ? outcome.check_failed.next : copy.next}</p></div>
+    {!diagnosis.model_conflict &&
+      <div className="garage-next"><strong>Следующий шаг</strong><p>{unusable ? outcome.check_failed.next : copy.next}</p></div>}
     <div className="garage-telemetry">
       <button type="button" className="metrics-toggle" aria-expanded={expanded} aria-controls={metricsId}
         onClick={() => setExpanded(open => !open)}>

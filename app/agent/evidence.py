@@ -3,6 +3,7 @@ from unicodedata import normalize
 
 from pydantic import BaseModel, Field
 
+from app.integrations.ml import diagnosis_conflict
 from app.knowledge.catalog import (
     MANUALS, VALVE_TOPIC, YAMZ_236_COLD_CLEARANCE, YAMZ_236_VALVE_PAGES, applicable_engines, matches_reviewed_topic,
     supports_requested_property,
@@ -333,7 +334,9 @@ def make_reply(engine: str, candidates: list[dict], question: str, automatic=Fal
     return {"kind": "evidence", "text": refusal, "evidence": []}
 
 
-def unusable_diagnosis_reason(result: dict) -> str | None:
+def unusable_diagnosis_reason(result: dict, engine: str = "", fuel: str = "") -> str | None:
+    if conflict := diagnosis_conflict(result, engine, fuel):
+        return conflict
     if result.get("status") == "check_failed" or result.get("signal_quality") == "bad":
         return "Запись непригодна. Повторите запись и выберите новую проверку."
     confidence = result.get("confidence")
@@ -342,8 +345,8 @@ def unusable_diagnosis_reason(result: dict) -> str | None:
     return None
 
 
-def make_verdict(result: dict) -> dict:
-    if reason := unusable_diagnosis_reason(result):
+def make_verdict(result: dict, engine: str = "", fuel: str = "") -> dict:
+    if reason := unusable_diagnosis_reason(result, engine, fuel):
         text = reason
     elif result["status"] == "anomaly":
         text = (f"Наблюдение модели. {result['description'].rstrip('.')}. "
