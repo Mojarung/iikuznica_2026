@@ -59,13 +59,10 @@ export function Fleet({ profile, summary, reload, openCheck }: {
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(PAGE_SIZE);
   const ledger = useReveal<HTMLElement>(categoryFilter);
-  const rows = useRef<HTMLUListElement>(null);
-  const focusIndex = useRef<number | null>(null);
-  useEffect(() => {
-    const index = focusIndex.current;
-    if (index !== null) rows.current?.children[index]?.querySelector("button")?.focus();
-    focusIndex.current = null;
-  }, [limit]);
+  const [make, setMake] = useState("");
+  const [engine, setEngine] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const sentinel = useRef<HTMLDivElement>(null);
 
   function filterByCategory(category?: Category) {
     if (category === categoryFilter) return;
@@ -122,37 +119,63 @@ export function Fleet({ profile, summary, reload, openCheck }: {
 
   const checks = history?.sessions.slice().sort((a, b) => Date.parse(a.checked_at) - Date.parse(b.checked_at));
   const query = search.trim().toLocaleLowerCase("ru");
-  const visible = summary.vehicles.filter((vehicle) =>
-    (!categoryFilter || vehicle.category === categoryFilter) &&
+  const makes = [...new Set(summary.vehicles.map(v => v.make))].filter(Boolean).sort();
+  const engines = [...new Set(summary.vehicles.filter(v => !make || v.make === make).map(v => v.engine_model))].filter(Boolean).sort();
+  const matches = summary.vehicles.filter((vehicle) =>
+    (!make || vehicle.make === make) && (!engine || vehicle.engine_model === engine) &&
     [vehicle.vehicle_id, vehicle.garage_no, vehicle.model, vehicle.make, vehicle.engine_model]
       .some((value) => value?.toLocaleLowerCase("ru").includes(query)));
+  const visible = matches.filter(v => !categoryFilter || v.category === categoryFilter);
+  const total = visible.length;
+  useEffect(() => {
+    const end = sentinel.current;
+    if (!end || limit >= total) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        setLimit(limit + PAGE_SIZE);
+      }
+    }, {rootMargin: "0px 0px 64px"});
+    observer.observe(end);
+    return () => observer.disconnect();
+  }, [limit, total, make, engine, categoryFilter, search]);
   const pageRows = visible.slice(0, limit);
   const selectedVisible = pageRows.some(vehicle => vehicle.vehicle_id === vehicleId);
   return <section className="garage-register" aria-labelledby="fleet-title">
     <header className="register-head">
       <h1 id="fleet-title">Парк</h1>
-      <span className="register-total">{summary.vehicles.length} ТС</span>
+      <span className="register-total">{total} ТС</span>
     </header>
     <div className="register-tools">
       <div className="register-filters" role="group" aria-label="Сводка парка">
         <button type="button" aria-pressed={!categoryFilter} onClick={() => filterByCategory(undefined)}>Все</button>
         {categories.map(category => <button type="button" key={category} aria-label={category === "quarantine" ? "В карантине" : categoryLabel[category]}
           aria-pressed={categoryFilter === category} onClick={() => filterByCategory(categoryFilter === category ? undefined : category)}>
-          {categoryLabel[category]}<span>{summary.counts[category]}</span>
+          {categoryLabel[category]}<span>{matches.filter(v => v.category === category).length}</span>
         </button>)}
       </div>
       <label className="register-search">
         <Icon name="search"/>
-        <input type="search" aria-label="Поиск в парке" placeholder="Номер, модель или двигатель" value={search}
+        <input type="search" aria-label="Поиск в парке" placeholder="Поиск в парке" value={search}
           onChange={e => { setSearch(e.target.value); setLimit(PAGE_SIZE); }}/>
       </label>
+      <button className="more-filters" aria-expanded={filtersOpen} aria-controls="vehicle-filters" onClick={() => setFiltersOpen(!filtersOpen)}>Фильтры{(make || engine) && <b>{Number(Boolean(make)) + Number(Boolean(engine))}</b>}<Icon name="down"/></button>
+      <div id="vehicle-filters" className="vehicle-filters" hidden={!filtersOpen}>
+        <label>Марка<select aria-label="Марка" value={make} onChange={e => {setMake(e.target.value); setEngine(""); setLimit(PAGE_SIZE);}}>
+          <option value="">Все марки</option>{makes.map(value => <option key={value}>{value}</option>)}
+        </select></label>
+        <label>Двигатель<select aria-label="Двигатель" value={engine} onChange={e => {setEngine(e.target.value); setLimit(PAGE_SIZE);}}>
+          <option value="">Все двигатели</option>{engines.map(value => <option key={value}>{value}</option>)}
+        </select></label>
+        {(make || engine) && <button onClick={() => {setMake(""); setEngine(""); setLimit(PAGE_SIZE);}}>Сбросить марку и двигатель</button>}
+      </div>
     </div>
     <div className="register-layout" data-detail={selectedVisible}>
       <section ref={ledger} className="register-ledger" aria-label="Очередь машин">
         <div className="register-columns" aria-hidden="true"><span>Машина</span><span>Двигатель</span><span>Состояние</span><span/></div>
         {!visible.length && <p className="register-empty" role="status">Машины по этому запросу не найдены.</p>}
-        <ul className="register-rows" id="register-rows" ref={rows}>
-          {pageRows.map(vehicle => <li key={vehicle.vehicle_id}>
+        <ul className="register-rows" id="register-rows">
+          {pageRows.map((vehicle, index) => <li key={vehicle.vehicle_id}>{index >= PAGE_SIZE && index % PAGE_SIZE === 0 && <i className="batch-loader" aria-hidden="true"/>}
             <button type="button" className="register-row" disabled={busy} aria-pressed={vehicleId === vehicle.vehicle_id}
               ref={vehicleId === vehicle.vehicle_id ? opener : undefined} onClick={() => selectVehicle(vehicle.vehicle_id)}>
               <span className="register-id"><strong>{vehicle.vehicle_id}</strong><small>{vehicle.model || vehicle.make} · {vehicle.garage_no}</small></span>
@@ -163,13 +186,8 @@ export function Fleet({ profile, summary, reload, openCheck }: {
             </button>
           </li>)}
         </ul>
-        {visible.length > PAGE_SIZE && <div className="register-pagination">
-          <span role="status">{pageRows.length} из {visible.length} ТС</span>
-          {pageRows.length < visible.length && <button type="button" className="register-secondary"
-            aria-controls="register-rows" disabled={busy} onClick={() => {
-              focusIndex.current = pageRows.length;
-              setLimit(limit + PAGE_SIZE);
-            }}>Показать ещё</button>}
+        {visible.length > PAGE_SIZE && <div className="register-pagination" ref={sentinel}>
+          <span role="status">{pageRows.length} из {total} ТС</span>
         </div>}
       </section>
       {selectedVisible && <section className="register-drawer" aria-labelledby="history-title">
