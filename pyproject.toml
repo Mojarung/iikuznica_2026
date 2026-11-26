@@ -1,0 +1,29 @@
+[project]
+name = "digital-mechanic"
+version = "0.1.0"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "fastapi>=0.163.1",
+    "httpx>=0.28.1",
+    "psycopg[binary,pool]>=3.2",
+    "pydantic>=2.14.3",
+    "uvicorn>=0.54.0",
+    "pika>=1.5,<2",
+    "snowballstemmer>=3.1",
+    "pypdfium2>=4.30",
+    "Pillow>=11",
+    "qdrant-client>=1.20",
+    "redis>=6",
+    "fastembed>=0.7",
+    "langgraph>=1.2",
+    "langgraph-checkpoint-postgres>=3",
+    "langchain-ollama>=1",
+    "langchain-openai>=1",
+]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "vendor/neurodvs"]

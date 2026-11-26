@@ -1,0 +1,292 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const vehicle = {
+  vehicle_id: "B418HK98", garage_no: "Г-103", make: "МАЗ", model: "МАЗ-5337",
+  display_model: "МАЗ-5337", engine_model: "ЯМЗ-236М2",
+  category: "attention", reason: "Аномалия", latest: {
+    session_id: "S-0009", checked_at: "2026-11-19T14:50:00+03:00", status: "anomaly",
+  },
+};
+const sessions = [
+  { ...vehicle.latest, anomaly_score: 0.9, confidence: 0.81, signal_quality: "warning", model_version: "mock-v1" },
+  {
+    session_id: "S-0008", checked_at: "2026-11-03T11:00:00+03:00", status: "anomaly",
+    anomaly_score: 0.67, confidence: 0.76, signal_quality: "good", model_version: "mock-v1",
+  },
+];
+const evidence = {
+  source_id: "source-1", manual_id: "236-re", manual: "236-3902150-Б РЭ",
+  revision: "издание 2018", pdf_page: 31, engine_scope: ["ЯМЗ-236М2"],
+  section: "Регулировка зазоров", text: "Проверьте зазор на холодном двигателе.",
+  bbox: [0.15, 0.21, 0.79, 0.31], verified: true,
+};
+const id = "dialog-test";
+const diagnosis = {
+  vehicle_id: vehicle.vehicle_id, ...sessions[0], anomaly_type: "F01", anomaly_title: "Клапанный механизм",
+  description: "Слышен металлический стук.",
+};
+const draft = {
+  id: "ticket-1", version: 1, state: "draft", conclusion: "Проверить клапанный механизм",
+  urgency: "medium", operations: ["Проверка клапанов"], spare_parts: [],
+  references: [{ manual: evidence.manual, pdf_page: evidence.pdf_page }], external_id: null,
+  vehicle_id: vehicle.vehicle_id, session_id: vehicle.latest.session_id, anomaly_type: "F01",
+};
+
+async function stubService(page: Page, sourceEvidence = evidence) {
+  const diagnosisRequests: unknown[] = [];
+  const confirmations: unknown[] = [];
+  const patchRequests: unknown[] = [];
+  const messages: { role: string, text: string, evidence?: typeof evidence[] }[] = [];
+  let hasDiagnosis = false;
+  let quarantined = false;
+  let ticket: null | (Omit<typeof draft, "external_id"> & { external_id: string | null }) = null;
+
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const method = request.method();
+    const activeVehicle = quarantined ? { ...vehicle, category: "quarantine", reason: "Проверка линии" } : vehicle;
+    const dialog = () => ({
+      dialog_id: id, version: messages.length + Number(hasDiagnosis) + 1, vehicle_id: vehicle.vehicle_id,
+      session_id: vehicle.latest.session_id, messages, diagnosis: hasDiagnosis ? diagnosis : null, ticket,
+    });
+    const base = "/api/dialogs/" + id;
+    if (path === "/api/fleet") return route.fulfill({
+      json: { counts: { normal: 25, attention: quarantined ? 24 : 25, quarantine: quarantined ? 1 : 0 }, vehicles: [activeVehicle] },
+    });
+    if (path === "/api/fleet/" + vehicle.vehicle_id) return route.fulfill({
+      json: { vehicle: activeVehicle, sessions, tickets: [] },
+    });
+    if (path.endsWith("/quarantine")) {
+      expect(request.headers()["x-demo-profile"]).toBe("chief");
+      quarantined = Boolean(request.postDataJSON().reason);
+      return route.fulfill({ json: {} });
+    }
+    if (path === "/api/dialogs") {
+      expect(request.postDataJSON()).toEqual({ vehicle_id: vehicle.vehicle_id, session_id: "S-0009" });
+      return route.fulfill({ json: dialog() });
+    }
+    if (path === base + "/diagnose") {
+      diagnosisRequests.push(request.postDataJSON());
+      hasDiagnosis = true;
+      return route.fulfill({ json: dialog() });
+    }
+    if (path === base + "/messages") {
+      messages.push({ role: "user", text: request.postDataJSON().question });
+      messages.push({ role: "assistant", text: "Результат поиска в руководстве.", evidence: [sourceEvidence] });
+      return route.fulfill({ json: dialog() });
+    }
+    if (path === base + "/sources/source-1/page") return route.fulfill({
+      contentType: "image/png",
+      body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+iG5sAAAAASUVORK5CYII=", "base64"),
+    });
+    if (path === base + "/ticket" && method === "POST") {
+      ticket = { ...draft };
+      return route.fulfill({ json: dialog() });
+    }
+    if (path === base + "/ticket" && method === "PATCH") {
+      patchRequests.push(request.postDataJSON());
+      if (!ticket) return route.fulfill({ status: 404 });
+      ticket = { ...ticket, ...request.postDataJSON(), version: ticket.version + 1 };
+      return route.fulfill({ json: ticket });
+    }
+    if (path === base + "/ticket/confirm") {
+      confirmations.push(request.postDataJSON());
+      if (!ticket) return route.fulfill({ status: 404 });
+      ticket = { ...ticket, state: "registered", external_id: "TKT-0027" };
+      return route.fulfill({ json: ticket });
+    }
+    if (path === base + "/ticket") return route.fulfill({ json: ticket });
+    if (path === base) return route.fulfill({ json: dialog() });
+    await route.fulfill({ status: 404, json: { detail: "unexpected test route " + path } });
+  });
+  return { diagnosisRequests, confirmations, patchRequests };
+}
+
+test("на телефоне открывает основание и возвращается к тому же диалогу", async ({ page }) => {
+  const service = await stubService(page);
+  await page.goto("/");
+  await expect(page.getByText("ЯМЗ-236М2").first()).toBeVisible();
+  await page.getByRole("button", { name: "Получить результат диагностики" }).click();
+  await expect(page.getByRole("heading", { name: "Обнаружена аномалия" })).toBeVisible();
+  await expect(page.getByText(/⚠ Запись с помехами/)).toBeVisible();
+  expect(service.diagnosisRequests).toEqual([{ version: 1 }]);
+  const question = page.getByRole("textbox", { name: "Вопрос механику" });
+  await question.fill("Как проверить зазор?");
+  await question.press("Enter");
+  const source = page.getByRole("button", { name: /236-3902150-Б РЭ.*31/ });
+  await source.click();
+  await expect(page.getByRole("heading", { name: "236-3902150-Б РЭ" })).toBeVisible();
+  await expect(page.getByRole("img", { name: /страница 31/i })).toBeVisible();
+  await page.getByRole("button", { name: "Увеличить страницу" }).click();
+  await expect(page.getByText("125%")).toBeVisible();
+  await page.getByRole("button", { name: "Вернуться к диалогу" }).click();
+  await expect(page.getByText("Как проверить зазор?")).toBeVisible();
+  await expect(source).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+});
+
+test("отправляет только сохранённую версию после отдельного подтверждения", async ({ page }) => {
+  const service = await stubService(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Получить результат диагностики" }).click();
+  await page.getByRole("button", { name: "Создать заявку" }).click();
+  await page.getByRole("textbox", { name: "Заключение" }).fill("Осмотреть клапанный механизм");
+  await expect(page.getByRole("button", { name: "Подтвердить отправку" })).toBeDisabled();
+  await page.getByRole("button", { name: "Сохранить изменения" }).click();
+  await expect(page.getByRole("button", { name: "Подтвердить отправку" })).toBeEnabled();
+  expect(service.confirmations).toEqual([]);
+  expect(service.patchRequests).toEqual([{
+    version: 1, conclusion: "Осмотреть клапанный механизм", urgency: "medium",
+    operations: ["Проверка клапанов"], spare_parts: [],
+  }]);
+  await page.getByRole("button", { name: "Подтвердить отправку" }).click();
+  await expect(page.getByText("TKT-0027")).toBeVisible();
+  expect(service.confirmations).toEqual([{ version: 2 }]);
+  await page.reload();
+  await expect(page.getByText("TKT-0027")).toBeVisible();
+  expect(service.confirmations).toHaveLength(1);
+});
+
+test("главный механик видит изменение сводки и историю из очереди", async ({ page }) => {
+  await stubService(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Главный механик" }).click();
+  await page.getByRole("button", { name: "Парк" }).click();
+  await page.getByRole("button", { name: /B418HK98/ }).click();
+  await expect(page.getByRole("heading", { name: "История проверок" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "S-0008" })).toBeVisible();
+  await page.getByRole("textbox", { name: "Причина карантина" }).fill("Проверка линии");
+  await page.getByRole("button", { name: "Поместить в карантин" }).click();
+  await page.getByRole("button", { name: "Подтвердить карантин" }).click();
+  await expect(page.getByText("Карантин", { exact: true }).first()).toBeVisible();
+  await expect(page.getByLabel("В карантине")).toContainText("1");
+});
+
+test("непроверенный фрагмент явно обозначен в диалоге и на странице руководства", async ({ page }) => {
+  await stubService(page, { ...evidence, verified: false });
+  await page.goto("/");
+  const question = page.getByRole("textbox", { name: "Вопрос механику" });
+  await question.fill("Где описана регулировка зазоров?");
+  await question.press("Enter");
+  const candidate = page.getByRole("button", { name: /Фрагмент для сверки.*PDF 31/ });
+  await expect(candidate).toBeVisible();
+  await candidate.click();
+  await expect(page.getByRole("heading", { name: "Фрагмент для сверки" })).toBeVisible();
+});
+
+const anotherVehicle = {
+  ...vehicle, vehicle_id: "P456AT178", garage_no: "Г-101", model: "МАЗ-5337", engine_model: "ЯМЗ-536",
+  latest: { session_id: "S-0003", checked_at: "2026-11-19T13:30:00+03:00", status: "check_failed" },
+  reason: "Повторить запись",
+};
+const anotherSession = {
+  ...anotherVehicle.latest, anomaly_score: null, confidence: null, signal_quality: "bad", model_version: "mock-v1",
+};
+
+type DelayedRequest = "restore" | "create" | "diagnose";
+
+async function stubContextSwitch(page: Page, delayed: DelayedRequest) {
+  let enter = () => {};
+  let release = () => {};
+  let finish = () => {};
+  const waiting = new Promise<void>((resolve) => { enter = resolve; });
+  const postpone = new Promise<void>((resolve) => { release = resolve; });
+  const completed = new Promise<void>((resolve) => { finish = resolve; });
+  const hold = async (respond: () => Promise<void>) => {
+    enter();
+    await postpone;
+    try { await respond(); }
+    finally { finish(); }
+  };
+  const previous = {
+    dialog_id: id, version: 1, vehicle_id: vehicle.vehicle_id, session_id: "S-0009",
+    messages: [], diagnosis: null, ticket: null,
+  };
+  const previousResult = {
+    ...previous, version: 2, diagnosis, ticket: draft,
+    messages: [{ role: "assistant", text: "Ответ для прежней машины.", evidence: [evidence] }],
+  };
+  const current = {
+    dialog_id: "dialog-next", version: 1, vehicle_id: anotherVehicle.vehicle_id, session_id: "S-0003",
+    messages: [], diagnosis: null, ticket: null,
+  };
+  let currentResult = current as typeof current & { diagnosis: typeof anotherSession | null };
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/fleet") return route.fulfill({
+      json: { counts: { normal: 0, attention: 2, quarantine: 0 }, vehicles: [vehicle, anotherVehicle] },
+    });
+    if (path === "/api/fleet/" + vehicle.vehicle_id) return route.fulfill({ json: { vehicle, sessions, tickets: [] } });
+    if (path === "/api/fleet/" + anotherVehicle.vehicle_id) return route.fulfill({
+      json: { vehicle: anotherVehicle, sessions: [anotherSession], tickets: [] },
+    });
+    if (path === "/api/dialogs") {
+      if (request.postDataJSON().vehicle_id === vehicle.vehicle_id) {
+        if (delayed === "create") return hold(() => route.fulfill({ json: previous }));
+        return route.fulfill({ json: previous });
+      }
+      expect(request.postDataJSON()).toEqual({ vehicle_id: anotherVehicle.vehicle_id, session_id: "S-0003" });
+      return route.fulfill({ json: current });
+    }
+    if (path === "/api/dialogs/" + id) {
+      if (delayed === "restore") return hold(() => route.fulfill({ json: previousResult }));
+      return route.fulfill({ json: previousResult });
+    }
+    if (path === "/api/dialogs/" + id + "/diagnose") {
+      if (delayed === "diagnose") return hold(() => route.fulfill({ json: previousResult }));
+      return route.fulfill({ json: previousResult });
+    }
+    if (path === "/api/dialogs/dialog-next/diagnose") {
+      currentResult = {
+        ...current, version: 2,
+        diagnosis: {
+          ...anotherSession, vehicle_id: anotherVehicle.vehicle_id, anomaly_type: null, anomaly_title: null,
+          description: "Запись отбракована",
+        },
+      } as typeof currentResult;
+      return route.fulfill({ json: currentResult });
+    }
+    if (path === "/api/dialogs/dialog-next") return route.fulfill({ json: currentResult });
+    return route.fulfill({ status: 404, json: { detail: "unexpected test request" } });
+  });
+  return { waiting, release, completed };
+}
+
+for (const delayed of ["restore", "create", "diagnose"] as const) {
+  test(`выбор из парка не пропускает ответ предыдущей машины (${delayed})`, async ({ page }) => {
+    const pending = await stubContextSwitch(page, delayed);
+    if (delayed === "restore") await page.addInitScript((dialogId) => {
+      if (sessionStorage.getItem("test-initialized")) return;
+      sessionStorage.setItem("test-initialized", "1");
+      sessionStorage.setItem("mechanic-dialog:mechanic", dialogId);
+    }, id);
+    await page.goto(delayed === "restore" ? "/#source=source-1" : "/");
+    const action = page.getByRole("button", { name: "Получить результат диагностики" });
+    try {
+      if (delayed !== "restore") await action.click();
+      await pending.waiting;
+      await page.getByRole("button", { name: "Парк" }).click();
+      await page.getByRole("button", { name: /P456AT178/ }).click();
+      await page.getByRole("button", { name: "Открыть последнюю проверку" }).click();
+      await expect(page.getByLabel("Машина", { exact: true })).toHaveValue("P456AT178");
+      await expect(action).toBeEnabled({ timeout: 1200 });
+      await action.click();
+      await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
+    } finally {
+      pending.release();
+    }
+    await pending.completed;
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Заявка на дефектовку" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /236-3902150-Б/ })).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
+    await expect(page.getByLabel("Машина", { exact: true })).toHaveValue("P456AT178");
+    await expect(page.getByRole("heading", { name: "Заявка на дефектовку" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /236-3902150-Б/ })).toHaveCount(0);
+    await expect(page).not.toHaveURL(/#source=/);
+  });
+}
