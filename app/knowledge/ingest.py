@@ -18,7 +18,7 @@ from app.knowledge.catalog import MANUALS, VISUALLY_VERIFIED, applicable_engines
 from app.knowledge.embeddings import MODEL_REVISION
 from app.knowledge.scope_regions import scoped_procedures, shared_procedures, shared_table_fields
 
-EXTRACTOR = "pdfium-lines-v14"
+EXTRACTOR = "pdfium-lines-v15"
 PREPARED = Path(os.getenv("PREPARED_PATH", "prepared"))
 HEADING_LETTERS = re.compile(r"[а-яa-zё]", re.I)
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\u00ad]")
@@ -174,6 +174,8 @@ def reviewed_evidence(manual, number, digest, lines, proof=None):
         return None
     hit = evidence(manual, number, digest, proof.section, list(proof.engine_scope or manual.engines), lines[start:end + 1],
                    f"reviewed-{metadata_digest(asdict(proof))}")
+    if proof.transcription:
+        hit["text"] = proof.transcription
     return hit | {"verified": True, "quality": "image_verified", "answer_text": proof.answer,
                   "fault_code": proof.fault_code, "topics": list(proof.topics),
                   "norm": asdict(proof.norm) if proof.norm else None,

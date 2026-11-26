@@ -27,6 +27,51 @@ def test_shared_review_is_bound_to_pdf_text_layout_and_exact_edition():
             assert not shared_procedures(MANUALS["yamz-536-re"], index + 1, ZMZ_DIGEST, lines)
 
 
+def test_piston_and_ring_descriptions_keep_common_scope_without_part_variants():
+    manual = MANUALS["zmz-4090-re-rk"]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires original PDF")
+    with PdfDocument(path) as document, closing(document[32]) as piston, closing(document[33]) as rings:
+        piston_hits, _ = page_fragments(manual, piston, 33, ZMZ_DIGEST)
+        ring_hits, _ = page_fragments(manual, rings, 34, ZMZ_DIGEST)
+        assert not shared_procedures(manual, 33, ZMZ_DIGEST, list(pdf_lines(piston))[1:])
+    coating = next(hit for hit in piston_hits if "графитовое покрытие" in hit["text"])
+    assert all(term in coating["text"] for term in ("микрорельеф", "улучшения приработки", "снижения потерь на трение"))
+    assert all(hit["engine_scope"] == list(manual.engines) and not hit["verified"] for hit in piston_hits + ring_hits)
+    combined = "\n".join(hit["text"] for hit in piston_hits + ring_hits)
+    assert "406.1004045-01" not in combined and "40524.1004020-12" not in combined
+    assert "маркировкой «ВЕРХ»" in ring_hits[0]["text"]
+    query = "Зачем на юбке поршня сделаны покрытие и микрорельеф?"
+    for engine in manual.engines:
+        assert coating in rank(piston_hits + ring_hits, engine, query)
+
+
+def test_common_assembly_regions_preserve_original_conditions_and_page_boundaries():
+    manual = MANUALS["zmz-4090-re-rk"]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires original PDF")
+    texts = {}
+    with PdfDocument(path) as document:
+        for number in range(161, 169):
+            with closing(document[number - 1]) as page:
+                hits, _ = page_fragments(manual, page, number, ZMZ_DIGEST)
+                assert not shared_procedures(manual, number, ZMZ_DIGEST, list(pdf_lines(page))[1:])
+            assert hits and all(hit["engine_scope"] == list(manual.engines) and not hit["verified"] for hit in hits)
+            texts[number] = [hit["text"] for hit in hits]
+    assert any("поверхность очистить и обезжирить" in text for text in texts[161])
+    assert all("растворы:" not in text for text in texts[161])
+    assert any("уплотнителей свечных колодцев" in text and "при обеспечении герметичности" in text
+               for text in texts[162])
+    assert any("Полиамидные полушайбы" in text and "только в передние" in text for text in texts[164])
+    assert any("0,06…0,27 мм" in text and "более 0,36 мм, заменить коленчатый вал" in text for text in texts[166])
+    assert all("7853-4357" not in text for text in texts[167])
+    assert all("7820-4733" not in text for text in texts[168])
+    assert any("70,6... 78,4 Н·м" in text and "только одну затяжку" in text for text in texts[168])
+    assert any("к наружному кольцу" in text and "за внутреннее кольцо" in text for text in texts[168])
+
+
 def test_fuel_rails_and_shared_designation_footnote_keep_distinct_scopes():
     manual = MANUALS["zmz-4090-re-rk"]
     path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
@@ -206,6 +251,31 @@ def test_extraction_keeps_superscript_in_an_actual_pressure_unit():
     with PdfDocument(path) as document, closing(document[231]) as page:
         hits, _ = page_fragments(manual, page, 232, sha256_file(path))
     assert any("кгс /см²" in hit["text"] and "Пропуск воздуха не допускается" in hit["text"] for hit in hits)
+
+
+def test_reviewed_short_warnings_keep_material_and_part_from_the_same_operation():
+    manual = MANUALS["yamz-536-rk"]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires original PDF")
+    with PdfDocument(path) as document, closing(document[297]) as page:
+        sources, _ = page_fragments(manual, page, 298, sha256_file(path))
+    proof, = (source for source in sources if source["verified"])
+    assert proof["quoted_lines"] == [3, 5]
+    assert "Анагерм-100" in proof["text"] and "Кольцо (3) одноразового использования" in proof["text"]
+
+
+def test_visual_transcription_is_bound_to_the_exact_clutch_passage():
+    manual = MANUALS["yamz-236-re"]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires original PDF")
+    with PdfDocument(path) as document, closing(document[57]) as page:
+        sources, _ = page_fragments(manual, page, 58, sha256_file(path))
+    proof, = (source for source in sources if source["verified"])
+    assert proof["quoted_lines"] == [17, 20] and proof["quality"] == "image_verified"
+    assert "пружин, сцепление" in proof["text"] and "стороны нажимного диска" in proof["text"]
+    assert "не взаимозаменяемы" not in proof["text"]
 
 
 def test_short_numeric_column_is_indexed_together_with_its_models_and_units():
