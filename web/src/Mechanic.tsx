@@ -1,5 +1,5 @@
 import { Icon } from "./Icon";
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   api, ApiError, type Check, checkDate, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
   outcome, post, type Profile, qualityLabel, scoreLabel, type Vehicle, type VehicleHistory, vehiclePath,
@@ -16,6 +16,8 @@ type Selection = { vehicleId: string; sessionId: string; nonce: number };
 
 function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
   const copy = outcome[diagnosis.status];
+  const [expanded, setExpanded] = useState(false);
+  const metricsId = useId();
   return <article className={`garage-result garage-result--${diagnosis.status}`}>
     <div className="garage-result-main">
       <span className="garage-indicator" aria-hidden="true">{copy.icon}</span>
@@ -27,17 +29,22 @@ function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
       </div>
     </div>
     <div className="garage-next"><strong>Следующий шаг</strong><p>{copy.next}</p></div>
-    <details className="garage-telemetry">
-      <summary>Показатели и качество записи</summary>
-      <dl>
+    <div className="garage-telemetry">
+      <button type="button" className="metrics-toggle" aria-expanded={expanded} aria-controls={metricsId}
+        onClick={() => setExpanded(open => !open)}>
+        <Icon name="down"/>Показатели и качество записи
+      </button>
+      <div id={metricsId} className="metrics-fold" data-open={expanded} inert={!expanded}>
+        <div><dl>
         <div><dt>Оценка отклонения</dt><dd>{scoreLabel(diagnosis.anomaly_score)}</dd></div>
         <div><dt>Уверенность модели</dt><dd>{scoreLabel(diagnosis.confidence)}</dd></div>
         <div><dt>Качество сигнала</dt><dd>{qualityLabel[diagnosis.signal_quality]}</dd></div>
         <div><dt>Версия модели</dt><dd>{diagnosis.model_version}</dd></div>
         <div><dt>Источник результата</dt><dd>Mock ML · {diagnosis.session_id}</dd></div>
         {diagnosis.anomaly_type && <div><dt>Код сигнала</dt><dd>{diagnosis.anomaly_type}</dd></div>}
-      </dl>
-    </details>
+      </dl></div>
+      </div>
+    </div>
   </article>;
 }
 
@@ -348,8 +355,8 @@ export function Mechanic({ profile, vehicles, selection }: {
               onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault(); if (!locked && !dialog?.pending) e.currentTarget.form?.requestSubmit();
               } }}/>
-            <div className="composer-tools"><button type="button" className="diagnose-shortcut" aria-label="Получить результат диагностики"
-              disabled={locked || dialog?.pending || !sessionId} onClick={() => { follow.current = true; void act("diagnose"); }}>Диагностика записи</button>
+            <div className="composer-tools"><button type="button" className="diagnose-shortcut" title="Показать результат проверки выбранной записи двигателя"
+              disabled={locked || dialog?.pending || !sessionId} onClick={() => { follow.current = true; void act("diagnose"); }}><Icon name="pulse"/>Проверить звук двигателя</button>
               <button type="submit" className="chat-send" aria-label="Отправить" disabled={locked || dialog?.pending || !question.trim() || !sessionId}>↑</button></div>
           </form>
         </div>
