@@ -106,6 +106,12 @@ class Agent:
                             "Передайте решение ответственному механику и запланируйте дефектовку.",
                 },
             }
+        if (re.search(r"момент|затяж", question, re.I)
+                and re.search(r"не(?:известн|опознанн|указанн)\w*\s+(?:гайк|болт|креп[её]ж|винт)", question, re.I)):
+            return {"tool": "refuse", "reply": {
+                "kind": "evidence", "evidence": [],
+                "text": "Уточните узел и обозначение крепежа. Без них нельзя определить момент затяжки.",
+            }}
         if TEMPERATURE_FOLLOW_UP.fullmatch(question):
             if state.get("previous_subject") == VALVE_CLEARANCE:
                 return {"tool": "search_manuals", "search_question": f"{VALVE_QUERY}. {question}"}
