@@ -16,8 +16,9 @@ from pypdfium2 import PdfDocument, raw
 
 from app.knowledge.catalog import MANUALS, VISUALLY_VERIFIED, applicable_engines, reviewed_passages
 from app.knowledge.embeddings import MODEL_REVISION
+from app.knowledge.scope_regions import shared_procedures
 
-EXTRACTOR = "pdfium-lines-v6"
+EXTRACTOR = "pdfium-lines-v7"
 PREPARED = Path(os.getenv("PREPARED_PATH", "prepared"))
 HEADING_LETTERS = re.compile(r"[а-яa-zё]", re.I)
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\u00ad]")
@@ -214,6 +215,14 @@ def page_fragments(manual, page, number, digest, section="", use_ocr=False):
                 continue
             fragments.append(evidence(manual, number, digest, title, scope, window, len(fragments)))
     if quality == "text":
+        for title, rows in shared_procedures(manual, number, digest, lines):
+            for start in range(0, len(rows), 18):
+                window = rows[start:start + 24]
+                # A final overlap alone contributes no new evidence.
+                if start and len(window) <= 6:
+                    break
+                fragments.append(evidence(manual, number, digest, title, list(manual.engines),
+                                          window, f"shared-{title}-{start}"))
         for page_number, proof in reviewed_passages(manual.id):
             if page_number == number and (reviewed := reviewed_evidence(manual, number, digest, lines, proof)):
                 fragments.append(reviewed)
