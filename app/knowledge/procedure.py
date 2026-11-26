@@ -79,6 +79,11 @@ CENTERING_STEP = re.compile(
     r"штифт\w*(?:\s*\(\d+\))?\s*(?:[Ø⌀]\s*|диаметром\s+)?\d+(?:[.,]\d+)?\s*мм,\s*"
     r"ввернув\s+[\s\S]{12,380}?\bпредварительно\s+от\s+руки\.", re.I | re.M,
 )
+ASSEMBLY_REMOVAL = re.compile(
+    r"^(?P<assembly>[А-ЯЁ][а-яё \t-]{6,90})\s+может\s+быть\s+снят\w*\s+в\s+сборе\s+с\s+"
+    r"[^.!?]{12,210}\.\s+Для\s+этого\s+(?:нужно|необходимо)\s+отвернуть\s+"
+    r"(?=[^.!?]{0,200}\bключ\w*\b)(?=[^.!?]{0,200}\bболт\w*\b)[^.!?]{25,240}\.", re.I | re.M,
+)
 REPEATED_OPERATION = re.compile(r"\b(?:повторить|повторять|повторн\w*)\s+(?P<operation>[а-яё-]{3,40})\b", re.I)
 RETRY_TIMING = re.compile(r"\b(?:когда|через\s+сколько|какой\s+интервал)\b", re.I)
 ATTEMPT_COUNT = re.compile(r"\b(?P<count>\d{1,2}|одн\w*|дв[ауе]\w*|тр[иеё]\w*|четыр\w*|пят\w*|шест\w*)"
@@ -257,6 +262,27 @@ def _centering_source(engine, question, candidates):
             quote = match[0]
             if len(components) < 2 or not components <= query_terms:
                 continue
+            first = hit["text"].count("\n", 0, match.start()) + 1
+            choices.setdefault(" ".join(quote.split()), hit | {
+                "quote": quote, "quoted_lines": [first, first + quote.count("\n")],
+            })
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
+def _assembly_removal_source(question, hits):
+    if not (re.search(r"\bв\s+сборе\b", question, re.I)
+            and re.search(r"\b(?:снять|снима\w*|выну\w*|извлеч\w*)\b", question, re.I)
+            and re.search(r"\bболт\w*\b", question, re.I)
+            and re.search(r"\b(?:какие\s+детали|что\s+остается|с\s+чем)\b", question, re.I)):
+        return None
+    requested = _terms(question)
+    choices = {}
+    for hit in hits:
+        for match in ASSEMBLY_REMOVAL.finditer(hit["text"]):
+            assembly = _terms(match["assembly"])
+            if len(assembly) < 2 or not assembly <= requested:
+                continue
+            quote = match[0]
             first = hit["text"].count("\n", 0, match.start()) + 1
             choices.setdefault(" ".join(quote.split()), hit | {
                 "quote": quote, "quoted_lines": [first, first + quote.count("\n")],
@@ -477,6 +503,8 @@ def procedure_reply(engine, question, candidates):
         return _procedure(source, rendered_quote=" ".join(quote.split()))
     if centering := _centering_source(engine, question, candidates):
         return _procedure(centering, rendered_quote=" ".join(centering["quote"].split()))
+    if removal := _assembly_removal_source(question, hits):
+        return _procedure(removal, rendered_quote=" ".join(removal["quote"].split()))
     if retry := _retry_source(engine, question, hits):
         return _procedure(retry, rendered_quote=" ".join(retry["quote"].split()))
     if torque := _torque_stages_source(engine, question, hits):
