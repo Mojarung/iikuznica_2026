@@ -40,7 +40,7 @@ services:
       retries: 15
   web:
     build: web
-    ports: ["127.0.0.1:8080:8080"]
+    ports: ["127.0.0.1:${WEB_PORT:-8080}:8080"]
     depends_on:
       api: {condition: service_healthy}
   relay:
@@ -66,21 +66,29 @@ services:
       api: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
       qdrant: {condition: service_healthy}
+  ollama:
+    profiles: [local-model]
+    image: ollama/ollama@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
+    gpus: all
+    environment:
+      OLLAMA_NUM_PARALLEL: 5
+      OLLAMA_KEEP_ALIVE: 15m
+    volumes: ["ollama:/root/.ollama"]
   mock-ml:
     <<: *mock
     command: ["uvicorn", "mock_ml.app:app", "--host", "0.0.0.0", "--port", "8000"]
-    ports: ["127.0.0.1:8001:8000"]
+    ports: ["127.0.0.1:${ML_PORT:-8001}:8000"]
   mock-toir:
     <<: *mock
     command: ["uvicorn", "mock_toir.app:app", "--host", "0.0.0.0", "--port", "8000"]
-    ports: ["127.0.0.1:8002:8000"]
+    ports: ["127.0.0.1:${TOIR_PORT:-8002}:8000"]
   postgres:
     image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     environment:
       POSTGRES_DB: mechanic
       POSTGRES_USER: mechanic
       POSTGRES_PASSWORD: mechanic
-    ports: ["127.0.0.1:5433:5432"]
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5433}:5432"]
     volumes: ["postgres:/var/lib/postgresql"]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "mechanic", "-d", "mechanic"]
@@ -92,7 +100,7 @@ services:
     environment:
       RABBITMQ_DEFAULT_USER: mechanic
       RABBITMQ_DEFAULT_PASS: mechanic
-    ports: ["127.0.0.1:5673:5672", "127.0.0.1:15673:15672"]
+    ports: ["127.0.0.1:${RABBITMQ_PORT:-5673}:5672", "127.0.0.1:${RABBITMQ_UI_PORT:-15673}:15672"]
     volumes: ["rabbitmq:/var/lib/rabbitmq"]
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
@@ -102,7 +110,7 @@ services:
   redis:
     image: redis:8.8.4-alpine@sha256:1273af45b299d2b8b60d0e400d90aa6c2c5b1794f01d6a7ca60ff3ba6e65efb5
     command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
-    ports: ["127.0.0.1:6380:6379"]
+    ports: ["127.0.0.1:${REDIS_PORT:-6380}:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -110,7 +118,7 @@ services:
       retries: 10
   qdrant:
     image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
-    ports: ["127.0.0.1:6333:6333"]
+    ports: ["127.0.0.1:${QDRANT_PORT:-6333}:6333"]
     volumes: ["qdrant:/qdrant/storage"]
     healthcheck:
       test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/6333"]
@@ -122,3 +130,4 @@ volumes:
   postgres:
   rabbitmq:
   qdrant:
+  ollama:

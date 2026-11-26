@@ -3,6 +3,7 @@
 __pycache__/
 .pytest_cache/
 .codegraph/
+.fast/
 materials/
 prepared/
 node_modules/
