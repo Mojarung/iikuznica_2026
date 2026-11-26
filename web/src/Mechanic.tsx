@@ -1,3 +1,4 @@
+import { ChatHistory } from "./ChatHistory";
 import { Icon } from "./Icon";
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -94,36 +95,39 @@ export function Mechanic({ profile, vehicles, selection }: {
     ? evidence.find((item) => item.source_id === linkedSource.sourceId)
     : undefined;
 
+  function restore(id: string) {
+    setRestoring(true);
+    const controller = new AbortController();
+    turnRequest.current = controller;
+    api<Dialog>(profile, dialogPath(id), { signal: controller.signal })
+      .then((saved) => {
+        if (controller.signal.aborted) return;
+        sessionStorage.setItem(storageKey, saved.dialog_id);
+        setDialog(saved);
+        if (saved.vehicle_id !== vehicleId) {
+          historyRequest.current?.abort();
+          setSessions([]);
+        }
+        setVehicleId(saved.vehicle_id);
+        setSessionId(saved.session_id);
+      })
+      .catch((failure) => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && [403, 404].includes(failure.status)) {
+          sessionStorage.removeItem(storageKey);
+        } else {
+          setError(failure.message);
+        }
+      })
+      .finally(() => {
+        if (turnRequest.current !== controller) return;
+        turnRequest.current = null;
+        setRestoring(false);
+      });
+  }
   useEffect(() => {
     const id = sessionStorage.getItem(storageKey);
-    if (id && !selection) {
-      const controller = new AbortController();
-      turnRequest.current = controller;
-      api<Dialog>(profile, dialogPath(id), { signal: controller.signal })
-        .then((saved) => {
-          if (controller.signal.aborted) return;
-          setDialog(saved);
-          if (saved.vehicle_id !== vehicleId) {
-            historyRequest.current?.abort();
-            setSessions([]);
-          }
-          setVehicleId(saved.vehicle_id);
-          setSessionId(saved.session_id);
-        })
-        .catch((failure) => {
-          if (controller.signal.aborted) return;
-          if (failure instanceof ApiError && [403, 404].includes(failure.status)) {
-            sessionStorage.removeItem(storageKey);
-          } else {
-            setError(failure.message);
-          }
-        })
-        .finally(() => {
-          if (turnRequest.current !== controller) return;
-          turnRequest.current = null;
-          setRestoring(false);
-        });
-    }
+    if (id && !selection) restore(id);
     return () => {
       turnRequest.current?.abort();
       turnRequest.current = null;
@@ -183,8 +187,8 @@ export function Mechanic({ profile, vehicles, selection }: {
     if (!linkedSource.sourceId && openingSource.current) openingSource.current.focus();
   }, [linkedSource]);
 
-  function choose(vid: string, sid: string) {
-    if (vid === vehicleId && sid === sessionId && dialog) return;
+  function choose(vid: string, sid: string, force = false) {
+    if (!force && vid === vehicleId && sid === sessionId && dialog) return;
     turnRequest.current?.abort();
     turnRequest.current = null;
     pendingRequest.current?.abort();
@@ -278,6 +282,13 @@ export function Mechanic({ profile, vehicles, selection }: {
       <div className="conversation-desk">
       <header className="thread-heading">
         <div><h1>Чат с механиком</h1><p><span>{context?.engine_model}</span> · {vehicleId} · {sessionId}</p></div>
+        <div className="chat-actions">
+          <button type="button" disabled={locked} onClick={() => {choose(vehicleId, sessionId, true); composer.current?.focus();}}>Новый чат</button>
+          <ChatHistory profile={profile} disabled={locked} currentId={dialog?.dialog_id} open={id => {
+            choose(vehicleId, sessionId, true);
+            restore(id);
+          }}/>
+        </div>
         <button className="machine-toggle" aria-expanded={showMachine} aria-controls="thread-machine" onClick={() => setShowMachine(!showMachine)}><Icon name="fleet"/>{showMachine ? "Закрыть" : "Выбрать машину"}<Icon name="down"/></button>
       </header>
       <aside className={"thread-machine" + (showMachine ? " is-open" : "")} id="thread-machine">

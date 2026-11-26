@@ -15,6 +15,11 @@ def test_cross_fleet_dialog_source_draft_and_two_tabs(pg):
         one = client.post("/api/dialogs", json=body).json()
         two = client.post("/api/dialogs", json=body).json()
         assert one["dialog_id"] != two["dialog_id"]
+        history = client.get("/api/dialogs").json()
+        assert [item["dialog_id"] for item in history["items"]] == [two["dialog_id"], one["dialog_id"]]
+        assert client.get("/api/dialogs?offset=1").json()["items"] == history["items"][1:]
+        for other in ("training", "chief"):
+            assert client.get("/api/dialogs", headers={"X-Demo-Profile": other}).json()["items"] == []
         url = f"/api/dialogs/{one['dialog_id']}"
         assert client.get(url).status_code == 200
         foreign = {"X-Demo-Profile": "training"}
