@@ -1,0 +1,510 @@
+{
+  "measured_at": "2026-11-26T15:27:43.573148+00:00",
+  "model": "qwen3:0.6b",
+  "embedding": "761b726dd34fb83930e26aab4e9ac3899aa1fa78",
+  "fleet_size": 50,
+  "latest_status": {
+    "check_failed": 2,
+    "normal": 25,
+    "anomaly": 23
+  },
+  "scenarios": {
+    "normal": [
+      {
+        "step": "open",
+        "events": [],
+        "seconds": 0.027247
+      },
+      {
+        "step": "diagnose_and_automatic",
+        "events": [
+          {
+            "name": "mock_diagnosis",
+            "seconds": 0.005403
+          },
+          {
+            "name": "answer_code",
+            "seconds": 1e-05
+          }
+        ],
+        "seconds": 0.03354
+      },
+      {
+        "step": "q1",
+        "events": [
+          {
+            "name": "route_model",
+            "seconds": 1.459454
+          },
+          {
+            "name": "usage",
+            "input": 77,
+            "output": 11
+          },
+          {
+            "name": "search",
+            "seconds": 3.098548
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.016943
+          },
+          {
+            "name": "query_embedding",
+            "seconds": 3.00369
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.2e-05
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "ok",
+        "references": 1,
+        "seconds": 4.589265
+      },
+      {
+        "step": "q2",
+        "events": [],
+        "kind": "history",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.012455
+      },
+      {
+        "step": "q3",
+        "events": [
+          {
+            "name": "route_model",
+            "seconds": 1.063081
+          },
+          {
+            "name": "usage",
+            "input": 75,
+            "output": 11
+          },
+          {
+            "name": "search",
+            "seconds": 0.120299
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000402
+          },
+          {
+            "name": "query_embedding",
+            "seconds": 0.007594
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3e-05
+          },
+          {
+            "name": "page_expansion",
+            "seconds": 0.063474
+          },
+          {
+            "name": "answer_code",
+            "seconds": 6.5e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.000106
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.435474
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "ok",
+        "references": 1,
+        "seconds": 1.842194
+      },
+      {
+        "step": "repeat_q1",
+        "events": [
+          {
+            "name": "route_model",
+            "seconds": 6.801885
+          },
+          {
+            "name": "usage",
+            "input": 77,
+            "output": 11
+          },
+          {
+            "name": "search",
+            "seconds": 0.013639
+          },
+          {
+            "name": "cache",
+            "hit": true,
+            "seconds": 0.000392
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.4e-05
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "ok",
+        "references": 1,
+        "seconds": 6.886541
+      }
+    ],
+    "anomaly": [
+      {
+        "step": "open",
+        "events": [],
+        "seconds": 0.007038
+      },
+      {
+        "step": "diagnose_and_automatic",
+        "events": [
+          {
+            "name": "mock_diagnosis",
+            "seconds": 0.004252
+          },
+          {
+            "name": "answer_code",
+            "seconds": 1.1e-05
+          },
+          {
+            "name": "search",
+            "seconds": 0.145877
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000371
+          },
+          {
+            "name": "query_embedding",
+            "seconds": 0.019618
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3.2e-05
+          }
+        ],
+        "seconds": 0.19144
+      },
+      {
+        "step": "q1",
+        "events": [
+          {
+            "name": "route_model",
+            "seconds": 7.127992
+          },
+          {
+            "name": "usage",
+            "input": 77,
+            "output": 11
+          },
+          {
+            "name": "search",
+            "seconds": 0.039569
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000472
+          },
+          {
+            "name": "query_embedding",
+            "seconds": 0.00694
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3.2e-05
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "ok",
+        "references": 1,
+        "seconds": 7.203695
+      },
+      {
+        "step": "q2",
+        "events": [],
+        "kind": "evidence",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.056111
+      },
+      {
+        "step": "q3",
+        "events": [
+          {
+            "name": "route_model",
+            "seconds": 1.376119
+          },
+          {
+            "name": "usage",
+            "input": 75,
+            "output": 11
+          },
+          {
+            "name": "search",
+            "seconds": 0.111547
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000392
+          },
+          {
+            "name": "query_embedding",
+            "seconds": 0.008082
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.5e-05
+          },
+          {
+            "name": "page_expansion",
+            "seconds": 0.034945
+          },
+          {
+            "name": "search",
+            "seconds": 0.035995
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000285
+          },
+          {
+            "name": "query_embedding",
+            "seconds": 0.00431
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.7e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.000105
+          },
+          {
+            "name": "answer_code",
+            "seconds": 5e-06
+          },
+          {
+            "name": "search",
+            "seconds": 0.057703
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000292
+          },
+          {
+            "name": "query_embedding",
+            "seconds": 0.00459
+          },
+          {
+            "name": "answer_code",
+            "seconds": 1.9e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.2e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3.5e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 4e-06
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3.7e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.37603
+          },
+          {
+            "name": "citation_model",
+            "error": "ReadTimeout",
+            "seconds": 3.049949
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "ok",
+        "references": 1,
+        "seconds": 5.140295
+      },
+      {
+        "step": "repeat_q1",
+        "events": [
+          {
+            "name": "route_model",
+            "seconds": 2.894483
+          },
+          {
+            "name": "usage",
+            "input": 77,
+            "output": 11
+          },
+          {
+            "name": "search",
+            "seconds": 0.014904
+          },
+          {
+            "name": "cache",
+            "hit": true,
+            "seconds": 0.000349
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3.3e-05
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "ok",
+        "references": 1,
+        "seconds": 2.965321
+      },
+      {
+        "step": "draft",
+        "events": [],
+        "seconds": 0.037865
+      },
+      {
+        "step": "confirm_to_receipt",
+        "events": [],
+        "registered": true,
+        "seconds": 0.447862
+      }
+    ],
+    "check_failed": [
+      {
+        "step": "open",
+        "events": [],
+        "seconds": 0.007918
+      },
+      {
+        "step": "diagnose_and_automatic",
+        "events": [
+          {
+            "name": "mock_diagnosis",
+            "seconds": 0.002839
+          },
+          {
+            "name": "answer_code",
+            "seconds": 7e-06
+          }
+        ],
+        "seconds": 0.018846
+      },
+      {
+        "step": "q1",
+        "events": [],
+        "kind": "history",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.009706
+      },
+      {
+        "step": "q2",
+        "events": [],
+        "kind": "evidence",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.021831
+      },
+      {
+        "step": "q3",
+        "events": [
+          {
+            "name": "route_model",
+            "seconds": 0.63546
+          },
+          {
+            "name": "usage",
+            "input": 73,
+            "output": 11
+          },
+          {
+            "name": "search",
+            "seconds": 0.067058
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000264
+          },
+          {
+            "name": "query_embedding",
+            "seconds": 0.005317
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.7e-05
+          },
+          {
+            "name": "page_expansion",
+            "seconds": 0.022827
+          },
+          {
+            "name": "answer_code",
+            "seconds": 4.7e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.037762
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.503609
+          },
+          {
+            "name": "citation_model",
+            "seconds": 1.386007
+          },
+          {
+            "name": "usage",
+            "input": 276,
+            "output": 8
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "ok",
+        "references": 1,
+        "seconds": 2.679306
+      },
+      {
+        "step": "repeat_q1",
+        "events": [],
+        "kind": "history",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.012864
+      }
+    ]
+  },
+  "graph_sha256": "16bc705a8fe622ed1644d7f8e89dce6b6d723453f57719acde8ddb3e126f3001",
+  "index": {
+    "version": "bfe5ae8ff46b959be0bebfa3",
+    "seconds": 433.371787,
+    "pages": 1743,
+    "manuals": 6,
+    "fragments": 2956
+  },
+  "sample_engines": {
+    "normal": "ЯМЗ-236М2",
+    "anomaly": "ЯМЗ-536",
+    "check_failed": "ЯМЗ-236М2"
+  }
+}
