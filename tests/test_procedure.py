@@ -54,6 +54,15 @@ def test_centering_uses_pin_count_and_size_from_the_same_hand_fastening_step():
     assert procedure_reply(ENGINE, question, [hit(text.replace("ЯМЗ-536, ", ""))]) is None
 
 
+def test_removing_an_assembly_keeps_the_components_and_the_fastener_access():
+    text = ("Приводной вал может быть снят в сборе с фланцем, муфтой и шестерней. Для этого необходимо отвернуть "
+            "торцовым ключом через окна в муфте два болта крепления к корпусу.")
+    question = "Хочу снять приводной вал в сборе. Какие детали останутся на валу и как добраться до болтов?"
+    reply = procedure_reply(ENGINE, question, [hit(text)])
+    assert reply["evidence"][0]["quote"] == text
+    assert procedure_reply(ENGINE, question.replace("приводной вал", "вал насоса"), [hit(text)]) is None
+
+
 @pytest.mark.parametrize("question", [
     "На моей машине чем проверить исправность генератора?",
     "При подозрении на неисправность чем проверить исправность генератора?",

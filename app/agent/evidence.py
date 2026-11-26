@@ -96,6 +96,8 @@ COUNT_ANSWER = re.compile(
 )
 CHECK_QUESTION = re.compile(r"^что\s+(?:нужно\s+)?(?:провер|контролир)\w*", re.I)
 CHECK_ANSWER = re.compile(r"\b(?:провер|контролир|проконтролир)\w*", re.I)
+PLACEMENT_QUESTION = re.compile(r"^что\s+(?:подложен|подкладыва)\w*\b", re.I)
+PLACEMENT_EVIDENCE = re.compile(r"\b(?:подложен|подкладыва)\w*\b", re.I)
 TIME_ORDER = re.compile(r"\b(?:до|перед|после|во\s+время)\b", re.I)
 
 
@@ -117,7 +119,10 @@ def reviewed_clause(reply, part):
     """Reuse a verified sentence only when it covers the dependent question's anchors."""
     from app.knowledge.retrieve import lexical_terms
 
-    if POSITION_QUESTION.search(part):
+    placement = PLACEMENT_QUESTION.search(part)
+    if placement:
+        predicate = PLACEMENT_EVIDENCE
+    elif POSITION_QUESTION.search(part):
         predicate = POSITION_CLAUSE
     elif re.match(r"^сколько\b", part, re.I):
         predicate = COUNT_ANSWER
@@ -128,6 +133,8 @@ def reviewed_clause(reply, part):
 
     def anchors(text):
         text = re.sub(r"\bмаксимальн\w*\b", "наибольший", text, flags=re.I)
+        if placement:
+            text = re.sub(r"\b(?:них|под)\b", " ", PLACEMENT_EVIDENCE.sub(" ", text), flags=re.I)
         return set(lexical_terms(CLAUSE_FILLER.sub(" ", text)))
 
     requested = anchors(part)
@@ -137,7 +144,8 @@ def reviewed_clause(reply, part):
     for source in reply["evidence"]:
         if not source.get("verified"):
             continue
-        for sentence in re.split(r"(?<=[.!?])\s+(?=[А-ЯЁA-Z])", source.get("answer_text", "")):
+        text = source.get("text", "") if placement else source.get("answer_text", "")
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[А-ЯЁA-Z])", text):
             stated = {"до" if item == "перед" else item for item in TIME_ORDER.findall(sentence.lower())}
             if predicate.search(sentence) and requested <= anchors(sentence) and stages <= stated:
                 return reply
@@ -171,12 +179,18 @@ class ReferenceChoice(BaseModel):
     end_line: int = Field(default=0, ge=0, description="Последняя строка включительно")
 
 
+CLUTCH_LABEL = re.compile(r"\bсцеплен\w*\s+(?:модели\s+)?[«\"]?$", re.I)
+
+
 def mentioned_engines(question: str) -> set[str]:
     text = normalize("NFKC", question)
-    named = {
-        f"{ENGINE_BRANDS[brand.casefold()]}-{''.join(model.upper().split()).replace('M', 'М').replace(',', '.')}"
-        for brand, model in ENGINE.findall(text)
-    }
+    named = set()
+    for match in ENGINE.finditer(text):
+        brand, model = match.groups()
+        name = f"{ENGINE_BRANDS[brand.casefold()]}-{''.join(model.upper().split()).replace('M', 'М').replace(',', '.')}"
+        if name.replace("K", "К") == "ЯМЗ-236К" and CLUTCH_LABEL.search(text[:match.start()]):
+            continue
+        named.add(name)
     for short in SHORT_ENGINE.findall(text):
         model = short.upper().replace("M", "М").replace(",", ".")
         brand = "ЗМЗ" if model.startswith(("4090", "5234")) else "ЯМЗ"

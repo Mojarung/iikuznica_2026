@@ -97,6 +97,10 @@ def test_missing_manual_norm_requires_an_applicable_technical_source():
     ("Какую страну выплавки стали указывать для партии деталей в сертификате?", "номером плавки"),
     ("Какое расстояние было до микрофона, если есть только звукозапись двигателя?", "протокол установки микрофона"),
     ("Сколько литров в нестандартной ёмкости, если щуп показал уровень от дна?", "тарировочная таблица"),
+    ("Можно ли указать фактическую овальность, если микрометром записал один диаметр шейки?", "разницу максимального"),
+    ("Какое цетановое число фактически у партии топлива, если сохранилась только плотность?", "паспорт качества"),
+    ("Сколько топлива действительно израсходовано, если счётчик записал подачу, а возврат не измерили?", "объём возврата"),
+    ("Сколько длилось ожидание деталей в ремонте, если известно только время начала и окончания заказа?", "начала и окончания каждого ожидания"),
 ])
 def test_missing_source_explains_which_record_is_needed(question, expected):
     assert expected in refusal_reason(question)
@@ -125,6 +129,8 @@ def test_missing_source_explains_which_record_is_needed(question, expected):
     "Как узнать передаточное число привода по паспорту?",
     "Какие ремонтные размеры вкладышей указаны в таблице руководства?",
     "Где нанесён инвентарный номер на нашем агрегате?",
+    "Как измерить овальность шеек перед дефектовкой?",
+    "Какое цетановое число должно быть у топлива по руководству?",
 ])
 def test_request_for_a_procedure_or_limit_stays_in_manual_search(question):
     assert refusal_reason(question) is None
@@ -136,6 +142,14 @@ def test_known_record_takes_precedence_over_generic_symptom_without_calling_mode
                           "Данных нет. Подтверди, что исполнитель действительно проверил конкретный двигатель."})
     assert result["tool"] == "refuse"
     assert "акт выполненных работ" in result["reply"]["text"] and result["reply"]["evidence"] == []
+
+
+def test_named_clutch_is_not_parsed_as_a_conflicting_engine():
+    agent = Agent(Settings(llm_model=None), None, None)
+    state = {"intent": "question", "engine": "ЯМЗ-236М2"}
+    assert agent.choose(state | {"question": "Что сказано про пружины сцепления ЯМЗ-236К?"})["tool"] == "search_manuals"
+    assert agent.choose(state | {"question": "Какие зазоры у двигателя ЯМЗ-236К?"})["tool"] == "refuse"
+    assert agent.choose(state | {"question": "Какое сцепление ставят на двигатель ЯМЗ-238?"})["tool"] == "refuse"
 
 
 def test_unverified_norm_asks_for_the_measurement_method_after_search():

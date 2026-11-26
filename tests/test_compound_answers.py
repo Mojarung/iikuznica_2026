@@ -17,7 +17,7 @@ def test_camshaft_citations_keep_the_shaft_and_fastener_from_the_question():
     assert not matches_reviewed_topic(source(336), torque.replace("М10", "М8"))
     assert not matches_reviewed_topic(source(337), "Как должен вращаться коленчатый вал после установки?")
 
-from app.agent.evidence import question_parts
+from app.agent.evidence import question_parts, reviewed_clause
 from app.agent.graph import Agent
 from app.config import Settings
 
@@ -26,6 +26,14 @@ def test_compound_question_keeps_a_yes_no_clause_and_a_followup_instruction():
     assert question_parts("Когда менять элемент и входит ли осмотр в ТО-2? Уточните также, нужен ли щуп.") == [
         "Когда менять элемент", "входит ли осмотр в ТО-2", "Уточните также, нужен ли щуп.",
     ]
+
+
+def test_reviewed_placement_reuses_the_instruction_for_the_requested_side():
+    full = {"evidence": [{"verified": True,
+                          "answer_text": "Под пружинами стоят прокладки.",
+                          "text": "Под пружины со стороны крышки подложены уплотнительные прокладки."}]}
+    assert reviewed_clause(full, "что подложено под них со стороны крышки") == full
+    assert reviewed_clause(full, "что подложено под них со стороны вала") is None
 
 
 def test_each_subquestion_retrieves_and_cites_its_own_reviewed_passage():
