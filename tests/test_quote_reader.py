@@ -1,3 +1,5 @@
+import pytest
+
 from app.agent.quote_reader import (
     GroundedAnswer, Selection, compare_measured_difference, ground_answer, render_selection, source_excerpt,
 )
@@ -9,6 +11,20 @@ def test_measured_difference_cannot_invert_the_manual_limit():
     assert "превышает" in compare_measured_difference(question, quote)
     assert compare_measured_difference(question.replace("мм", "см"), quote) is None
     assert compare_measured_difference(question.replace("3 мм", "2 мм"), quote) is None
+
+
+def test_rotation_for_next_cylinder_cannot_use_a_quote_for_the_first():
+    question = "Первый цилиндр уже проверили, перешли к следующему. На какую долю оборота повернуть вал?"
+    engine = "ЯМЗ-236М2"
+    first = "Для первого цилиндра дополнительно повернуть вал на 1/4–1/3 оборота."
+    next_cylinder = "Для следующего цилиндра повернуть в направлении вращения ещё на 1/4–1/3 оборота."
+    for quote, expected in ((first, False), (next_cylinder, True)):
+        selection = GroundedAnswer.model_validate({
+            "answer": quote, "passages": [{"fragment": 1, "quote": quote}],
+        })
+        assert bool(ground_answer(engine, question, [
+            {"source_id": "rotation", "engine_scope": [engine], "text": quote},
+        ], selection)) is expected
 
 
 def test_comparison_preserves_both_parts_of_a_verified_distinction():
@@ -54,6 +70,29 @@ def test_reader_rejects_new_numeric_claim_and_preserves_original_decimal():
         assert bool(reply) == accepted
         if accepted:
             assert reply["evidence"][0]["quote"] == quote
+
+
+@pytest.mark.parametrize("bounds", ["1,25–1,75", "от 1,25 до 1,75"])
+def test_returned_range_keeps_the_supported_upper_limit_when_synthesis_drops_it(bounds):
+    engine = "ЯМЗ-536"
+    quote = f"Допустимый зазор между стенкой и кольцом {bounds} мм."
+    fragments = [{"source_id": "id", "engine_scope": [engine], "text": quote}]
+    selection = GroundedAnswer.model_validate({
+        "answer": "Минимальный зазор 1,25 мм.", "passages": [{"fragment": 1, "quote": quote}],
+    })
+    reply = ground_answer(engine, "Какой зазор допускается между кольцом и стенкой?", fragments, selection)
+    assert quote in reply["text"]
+
+
+def test_source_possibility_is_preserved_when_summary_turns_it_into_a_fact():
+    engine = "ЯМЗ-536"
+    quote = "При перегрузке возможно разрушение защитного элемента."
+    selection = GroundedAnswer(answer="При перегрузке разрушается защитный элемент.",
+                               passages=[{"fragment": 1, "quote": quote}])
+    reply = ground_answer(engine, "Что происходит при перегрузке?", [
+        {"source_id": "id", "engine_scope": [engine], "text": quote},
+    ], selection)
+    assert quote in reply["text"]
 
 
 def test_reader_renders_exact_lines_from_two_sources():
@@ -133,6 +172,8 @@ def test_module_imprint_cannot_become_part_of_repair_instructions():
     hit = {"source_id": "x", "text": body + imprint}
     assert instruction_window(hit) == {"source_id": "x", "text": body}
     assert hit["text"] == body + imprint
+    footer_with_end = imprint.replace("\nСтраница", "\nКонец модуля данных\nСтраница")
+    assert instruction_window({"text": body + footer_with_end})["text"] == body
     for text in (body + imprint.replace("Все", "Только исполнение"), body + imprint + "\nДалее установить деталь."):
         assert instruction_window({"text": text})["text"] == text
 
@@ -146,3 +187,15 @@ def test_recovery_retains_secondary_page_after_rejecting_one_incorrect_claim():
         {"fragment": 1, "quote": many[0]["text"]}, {"fragment": 7, "quote": required["text"]}]})
     assert recovery_fragments("Как проверить крышку узла и крепление винта?", [*many, required],
                               selection, reconsider_sources=True)[:2] == [many[0], required]
+
+
+def test_recovery_uses_caption_to_prioritize_instruction_on_the_same_page():
+    from app.agent.quote_reader import recovery_fragments
+
+    caption = {"text": "Рис. 8. Клапан перепускной магистрали.", "section": "", "manual_id": "m", "pdf_page": 2}
+    steps = caption | {"text": "Положить кольцо в канавку крышки."}
+    wrong = caption | {"pdf_page": 3, "text": "Контроль: клапан и крышку поставить после промывки."}
+    ranked = recovery_fragments("Чем промыть клапан перепускной магистрали и куда поставить кольцо?",
+                                [wrong, caption, steps], GroundedAnswer(answer="", passages=[]),
+                                reconsider_sources=True)
+    assert ranked[:2] == [caption, steps]

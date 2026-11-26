@@ -27,6 +27,7 @@ class ReviewedPassage:
     engine_scope: tuple[str, ...] = ()
     bbox: tuple[float, float, float, float] | None = None
     norm: TechnicalNorm | None = None
+    transcription: str | None = None
 
 
 MANUALS = {manual.id: manual for manual in (
@@ -65,6 +66,27 @@ YAMZ_236_COLD_CLEARANCE = (
 
 # These passages were checked against the physical page images.
 VISUALLY_VERIFIED = {
+    ("yamz-236-re", 58): ReviewedPassage(
+        "4268a9519e02a668a826fe6d154de0360f6767015868ca2de7410ba570d73dd1",
+        "сцепление ямз-236к имеет восемнадцать", "прокладки 18.",
+        "Нажимные пружины и прокладки сцепления ЯМЗ-236К", None,
+        "У сцепления ЯМЗ-236К 18 нажимных пружин. Между пружинами и нажимным диском "
+        "установлены термоизолирующие прокладки.",
+        (r"сцеплен", r"\b(?:ямз|yamz)\s*[-‐‑‒–—−]?\s*236[кk]\b", r"пружин", r"нажим|проклад"),
+        bbox=(0.16231, 0.53228, 0.83654, 0.60545),
+        transcription="Сцепление ЯМЗ-236К имеет восемнадцать нажимных\n"
+                      "пружин, сцепление ЯМЗ-238 – двадцать пружин. Под пружины со\n"
+                      "стороны нажимного диска подложены термоизолирующие\nпрокладки 18.",
+    ),
+    ("yamz-536-rk", 298): ReviewedPassage(
+        "9b8b920c6757ee2492d97d0d29159507219997ba05678d835d778ba25e402828",
+        "смазать 2-3 витка заходной части штуцера", "кольцо (3) одноразового использования!",
+        "Смазка штуцера и кольцо подогревателя фильтра тонкой очистки топлива", None,
+        "Смажьте 2–3 заходных витка штуцера герметиком Анагерм-100. Кольцо позиции 3 "
+        "одноразовое. При установке поставьте новое кольцо.",
+        (r"подогревател", r"фильтр|фтот", r"штуцер", r"смаз", r"кольц"),
+        bbox=(0.22471, 0.12705, 0.8319, 0.21639),
+    ),
     ("yamz-236-re", 48): ReviewedPassage(
         "4268a9519e02a668a826fe6d154de0360f6767015868ca2de7410ba570d73dd1",
         "7. при нарушении температурного режима", "термостат заменить новым",
@@ -479,6 +501,9 @@ def reviewed_passages(manual_id):
 
 
 # The topic may appear in the fault history even though the mechanic asks about another property.
+ROTATION_AMOUNT = r"\b(?:на\s+какую\s+долю\s+оборот\w*|на\s+сколько\s+(?:градус\w*|оборот\w*)|угол\s+(?:по)?ворот\w*)\b"
+ROTATION_PROOF = r"\b(?:\d+\s*/\s*\d+|\d+(?:[.,]\d+)?)\s*(?:°|градус\w*|оборот\w*)"
+NEXT_CYLINDER = r"\bследующ\w*\s+цилиндр\w*\b"
 REQUESTED_PROPERTIES = (
     (r"зам[её]рз|замерза|замерз|кристаллизац", r"зам[её]рз|замерза|кристаллизац"),
     (r"кипени|закип", r"кипени|закип"),
@@ -486,7 +511,17 @@ REQUESTED_PROPERTIES = (
     (r"из какой стали|из какого материала", r"сталь|стали|материал|сплав"),
     (r"момент\w*\s+(?:\S+\s+){0,2}затяж", r"момент|Н\s*[·⋅*]?\s*м\b"),
     (r"сопротивлен", r"сопротивлен|Ом\b"),
+    (ROTATION_AMOUNT, ROTATION_PROOF),
 )
+
+
+def catalogue_scope_question(question):
+    return bool(re.search(r"\b(?:согласно\s+(?:описани\w*|руководств\w*|документаци\w*)|"
+                          r"(?:по|в)\s+(?:описани\w*|руководств\w*|каталог\w*)|что\s+указано)\b", question, re.I)
+                and re.search(r"\b(?:на\s+каки\w*\s+двигател\w*|на\s+все|"
+                              r"для\s+каки\w*\s+модификаци\w*|применени\w*|применимост\w*)\b", question, re.I)
+                and not re.search(r"\b(?:мо[её]й|мо[её]м|этой|этом)\s+(?:машин\w*|автомобил\w*|экземпляр\w*)\b",
+                                  question, re.I))
 
 
 def supports_requested_property(hit, question):
@@ -502,6 +537,11 @@ def supports_requested_property(hit, question):
     answer = " ".join(str(value or "") for value in (
         hit.get("section"), hit.get("answer_text"), norm.get("parameter"), norm.get("unit"), norm.get("condition"),
     ))
+    if (re.search(ROTATION_AMOUNT, request, re.I)
+            and (re.search(NEXT_CYLINDER, question, re.I)
+                 or re.search(r"\bцилиндр\w*[^.!?]{0,60}\bследующ\w*(?=[.!?,]|\s|$)", question, re.I))
+            and not re.search(NEXT_CYLINDER, answer, re.I)):
+        return False
     return all(not re.search(asked, request, re.I) or re.search(supported, answer, re.I)
                for asked, supported in REQUESTED_PROPERTIES)
 

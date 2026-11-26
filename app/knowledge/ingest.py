@@ -16,15 +16,17 @@ from pypdfium2 import PdfDocument, raw
 
 from app.knowledge.catalog import MANUALS, VISUALLY_VERIFIED, applicable_engines, reviewed_passages
 from app.knowledge.embeddings import MODEL_REVISION
-from app.knowledge.scope_regions import shared_procedures
+from app.knowledge.scope_regions import scoped_procedures, shared_procedures, shared_table_fields
 
-EXTRACTOR = "pdfium-lines-v8"
+EXTRACTOR = "pdfium-lines-v16"
 PREPARED = Path(os.getenv("PREPARED_PATH", "prepared"))
 HEADING_LETTERS = re.compile(r"[а-яa-zё]", re.I)
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\u00ad]")
 DASH = str.maketrans({"\uf02d": "–", "\uf0b7": "•", "\u00a0": " "})
 MODEL_LABEL = r"[А-ЯЁA-Z]{2,6}[-–—]\d[А-ЯЁA-Z0-9.-]*"
 MODEL_COLUMNS = re.compile(rf"{MODEL_LABEL}(?:\s+{MODEL_LABEL})+")
+TABLE_NUMBER = re.compile(r"таблица\s+\d+[\d.]*", re.I)
+TABLE_VALUE = re.compile(r"[−-]?\d+(?:[.,]\d+)?(?:\s*[–—…±-]\s*\d+(?:[.,]\d+)?)?")
 NUMBERED_GENERAL_SECTION = re.compile(
     r"^\d+(?:\.\d+)+\s+(?:общие\s+(?:положения|технические\s+требования)|"
     r"основные\s+технические\s+характеристики)\b", re.I,
@@ -86,7 +88,7 @@ def bbox_union(boxes):
     )]
 
 
-def pdf_lines(page):
+def raw_pdf_lines(page):
     width, height = page.get_size()
     with closing(page.get_textpage()) as text_page:
         text, boxes = [], []
@@ -96,7 +98,7 @@ def pdf_lines(page):
                 continue
             char = chr(value) if value <= 0x10ffff else "�"
             if char in "\r\n":
-                if (line := compact("".join(text))) and not line.isdecimal():
+                if line := compact("".join(text)):
                     yield line, bbox_union(boxes)
                 text, boxes = [], []
                 continue
@@ -105,8 +107,22 @@ def pdf_lines(page):
                 left, bottom, right, top = text_page.get_charbox(index)
                 if right > left and top > bottom:
                     boxes.append((left / width, 1 - top / height, right / width, 1 - bottom / height))
-        if (line := compact("".join(text))) and not line.isdecimal():
+        if line := compact("".join(text)):
             yield line, bbox_union(boxes)
+
+
+def pdf_lines(page):
+    previous = None
+    for line, box in raw_pdf_lines(page):
+        if line == "2" and previous and re.search(r"\bкгс\s*/\s*см$", previous[0], re.I):
+            # The PDF text layer can put the raised exponent on its own line.
+            previous = previous[0] + "²", bbox_union([bounds for bounds in (previous[1], box) if bounds])
+        elif not line.isdecimal():
+            if previous:
+                yield previous
+            previous = line, box
+    if previous:
+        yield previous
 
 
 def ocr_lines(page):
@@ -158,6 +174,8 @@ def reviewed_evidence(manual, number, digest, lines, proof=None):
         return None
     hit = evidence(manual, number, digest, proof.section, list(proof.engine_scope or manual.engines), lines[start:end + 1],
                    f"reviewed-{metadata_digest(asdict(proof))}")
+    if proof.transcription:
+        hit["text"] = proof.transcription
     return hit | {"verified": True, "quality": "image_verified", "answer_text": proof.answer,
                   "fault_code": proof.fault_code, "topics": list(proof.topics),
                   "norm": asdict(proof.norm) if proof.norm else None,
@@ -211,6 +229,15 @@ def page_fragments(manual, page, number, digest, section="", use_ocr=False):
     for title, rows in sections:
         for start in range(0, len(rows), 18):
             window = rows[start:start + 24]
+            tail = rows[start + 24:]
+            # A short final column may disappear under the normal text-length threshold.
+            # Keep it with the model labels so it can never be read without the table context.
+            model_count = sum(bool(re.fullmatch(MODEL_LABEL, line)) for line, _ in window)
+            final_column = (2 <= len(tail) == model_count <= 8
+                            and any(TABLE_NUMBER.fullmatch(line) for line, _ in window)
+                            and all(TABLE_VALUE.fullmatch(line) for line, _ in tail))
+            if final_column:
+                window += tail
             text = "\n".join(line for line, _ in window)
             if len(text) < 110:
                 continue
@@ -221,15 +248,24 @@ def page_fragments(manual, page, number, digest, section="", use_ocr=False):
             if quality == "ocr_review":
                 continue
             fragments.append(evidence(manual, number, digest, title, scope, window, len(fragments)))
+            if final_column:
+                break
     if quality == "text":
-        for title, rows in shared_procedures(manual, number, digest, lines):
+        regions = [(title, rows, list(manual.engines), conditional)
+                   for title, rows, conditional in shared_procedures(manual, number, digest, lines)]
+        regions.extend((title, rows, scope, []) for title, rows, scope in scoped_procedures(manual, number, digest, lines))
+        for title, rows, scope, conditional_scope in regions:
             for start in range(0, len(rows), 18):
                 window = rows[start:start + 24]
                 # A final overlap alone contributes no new evidence.
                 if start and len(window) <= 6:
                     break
-                fragments.append(evidence(manual, number, digest, title, list(manual.engines),
-                                          window, f"shared-{title}-{start}"))
+                fragment = evidence(manual, number, digest, title, scope, window, f"reviewed-scope-{title}-{start}")
+                if conditional_scope:
+                    fragment["conditional_engine_scope"] = conditional_scope
+                if table_fields := shared_table_fields(manual, number, digest, title):
+                    fragment["table_shared_fields"] = table_fields
+                fragments.append(fragment)
         for page_number, proof in reviewed_passages(manual.id):
             if page_number == number and (reviewed := reviewed_evidence(manual, number, digest, lines, proof)):
                 fragments.append(reviewed)
