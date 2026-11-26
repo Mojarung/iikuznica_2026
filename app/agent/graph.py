@@ -16,6 +16,7 @@ from app.agent.evidence import (
 )
 from app.agent.limitations import limitation_for
 from app.agent.quote_reader import read_quotes, reader_fragments
+from app.agent.refusal_reason import refusal_reason
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
 from app.knowledge.norms import TechnicalNorm
@@ -101,7 +102,12 @@ class Agent:
                         f"{', '.join(conflicting)}. Не могу подтвердить норму для другого двигателя "
                         "в этом диалоге. Выберите соответствующую машину.",
             }}
-        if limitation := limitation_for(question):
+        limitation = limitation_for(question)
+        if not limitation:
+            limitation = refusal_reason(question, work_only=True)
+        elif limitation.startswith(("Одного признака", "Диаметра и шага", "Данных о модели двигателя")):
+            limitation = refusal_reason(question) or limitation
+        if limitation:
             return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [], "text": limitation}}
         if TEMPERATURE_FOLLOW_UP.fullmatch(question):
             if state.get("previous_subject") == VALVE_CLEARANCE:
@@ -210,11 +216,11 @@ class Agent:
                        or procedure_reply(state["engine"], question, candidates)
                        or self.pick_excerpt(state, question, candidates))
             reply = excerpt or compound or reply
-            if not excerpt and not compound and reply["text"].startswith(NO_EVIDENCE):
-                # A matching engine and page rank do not establish the procedure.
-                # Only show a source card if it supports a claim in the response.
-                reply = {"kind": "evidence", "text": NO_EVIDENCE, "evidence": []}
-        if not automatic and diagnosis.get("status") in {"normal", "check_failed"} and reply["text"] != NO_EVIDENCE:
+        if not automatic and reply["text"].startswith(NO_EVIDENCE):
+            # A related manual page cannot establish an instance-specific fact.
+            reason = refusal_reason(state["question"])
+            return {"reply": {"kind": "evidence", "text": reason or NO_EVIDENCE, "evidence": []}}
+        if not automatic and diagnosis.get("status") in {"normal", "check_failed"}:
             reply["text"] = "Справка по руководству. " + reply["text"]
         return {"reply": reply}
 
@@ -279,7 +285,7 @@ class Agent:
                     return None
                 reply, details = read_quotes(
                     self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
-                    self.settings.reader_model, state["engine"], question, fragments, verify=True, timeout=14,
+                    self.settings.reader_model, state["engine"], question, fragments, verify=True, timeout=20,
                 )
                 log.info("manual_reader trace_id=%s elapsed_ms=%s accepted=%s", state.get("trace_id"),
                          details["elapsed_ms"], bool(reply))
