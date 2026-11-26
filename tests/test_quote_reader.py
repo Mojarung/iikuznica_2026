@@ -23,6 +23,18 @@ def test_comparison_preserves_both_parts_of_a_verified_distinction():
     assert quote in reply["text"]
 
 
+def test_angle_keeps_its_reference_axis_in_the_answer():
+    engine = "ЯМЗ-536"
+    quote = "При полном открытии указатель наклонён на 12° к вертикальной оси."
+    selection = GroundedAnswer.model_validate({
+        "answer": "Открыть на угол 12°.", "passages": [{"fragment": 1, "quote": quote}],
+    })
+    reply = ground_answer(engine, "Какое положение соответствует полному открытию?", [
+        {"source_id": "id", "engine_scope": [engine], "text": quote},
+    ], selection)
+    assert quote in reply["text"]
+
+
 def test_quote_with_copy_error_returns_actual_source_with_qualifiers():
     original = "При осмотре исправную деталь разрешается установить на место только после очистки."
     copied = original.replace("исправную", "новую")
