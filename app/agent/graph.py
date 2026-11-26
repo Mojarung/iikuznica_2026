@@ -16,6 +16,7 @@ from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
 from app.knowledge.norms import TechnicalNorm
 from app.knowledge.extract_norm import extract_norm_reply
+from app.knowledge.procedure import procedure_reply
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
 TICKET_REQUEST = re.compile(
@@ -196,12 +197,21 @@ class Agent:
                  perf_counter() - start, len(candidates))
         reply = make_reply(state["engine"], candidates, question, automatic)
         compound = None
-        if not automatic and (parts := question_parts(question)):
+        parts = question_parts(question) if not automatic else []
+        if not automatic and (parts or not reply.get("subject")) and hasattr(self.knowledge, "page_passages"):
+            try:
+                extra = self.knowledge.page_passages(state["fleet_id"], state["engine"], candidates)
+                candidates = list({hit["source_id"]: hit for hit in [*candidates, *extra]}.values())
+            except Exception as exc:
+                log.warning("page_expansion_unavailable trace_id=%s error=%s", state.get("trace_id"),
+                            type(exc).__name__)
+        if parts:
             compound = self.answer_parts(state, parts, candidates, question, reply)
         if compound:
             reply = compound
         elif not automatic and not reply.get("subject"):
             excerpt = (extract_norm_reply(state["engine"], question, candidates)
+                       or procedure_reply(state["engine"], question, candidates)
                        or self.pick_excerpt(state, question, candidates))
             if excerpt:
                 reply = excerpt
@@ -224,7 +234,8 @@ class Agent:
                           if not hit.get("norm") or TechnicalNorm(**hit["norm"]).applies_to(question)]
             answer = make_reply(state["engine"], compatible, part)
             if not answer.get("subject"):
-                answer = extract_norm_reply(state["engine"], part, compatible)
+                answer = (extract_norm_reply(state["engine"], part, compatible)
+                          or procedure_reply(state["engine"], part, compatible))
             if not answer and full_reply.get("subject"):
                 source = full_reply["evidence"][0]
                 condition = (source.get("norm") or {}).get("condition", "")
@@ -243,7 +254,7 @@ class Agent:
         choices = [
             item for item in candidates if item.get("quality") == "text_layer"
             and item.get("text") and state["engine"] in item["engine_scope"]
-        ][:5]
+        ][:24]
         ranked, position = ranked_excerpts(state["engine"], question, choices)
         trace = state.get("trace_id")
         log.info("excerpt_ranked trace_id=%s candidates=%d seconds=%.4f", trace, len(ranked), perf_counter() - start)
