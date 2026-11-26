@@ -15,6 +15,25 @@ class Manuals:
         }]
 
 
+def test_refusal_does_not_attach_an_unrelated_page_from_the_same_engine():
+    from app.agent.evidence import NO_EVIDENCE
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    class UnrelatedManuals(Manuals):
+        def search(self, *args, **kwargs):
+            page, = super().search(*args, **kwargs)
+            return [page | {"verified": False, "fault_code": None, "answer_text": ""}]
+
+    with httpx.Client() as client:
+        result = Agent(Settings(), client, UnrelatedManuals()).turn(
+            "question", fleet_id="demo", vehicle_id="B418HK98", session_id="S-0009",
+            engine="ЯМЗ-536", question="Как отремонтировать подшипник генератора?",
+        )
+    assert result["reply"]["text"] == NO_EVIDENCE
+    assert result["reply"]["evidence"] == []
+
+
 def test_button_diagnoses_fixture_then_searches_scoped_manual():
     from app.agent.graph import Agent
     from app.config import Settings

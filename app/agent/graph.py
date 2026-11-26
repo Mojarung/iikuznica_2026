@@ -210,6 +210,10 @@ class Agent:
                        or procedure_reply(state["engine"], question, candidates)
                        or self.pick_excerpt(state, question, candidates))
             reply = excerpt or compound or reply
+            if not excerpt and not compound and reply["text"].startswith(NO_EVIDENCE):
+                # A matching engine and page rank do not establish the procedure.
+                # Only show a source card if it supports a claim in the response.
+                reply = {"kind": "evidence", "text": NO_EVIDENCE, "evidence": []}
         if not automatic and diagnosis.get("status") in {"normal", "check_failed"} and reply["text"] != NO_EVIDENCE:
             reply["text"] = "Справка по руководству. " + reply["text"]
         return {"reply": reply}
