@@ -3,7 +3,8 @@ import { Icon } from "./Icon";
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   api, ApiError, type Check, checkDate, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
-  outcome, post, type Profile, qualityLabel, scoreLabel, type Vehicle, type VehicleHistory, vehiclePath,
+  confidenceMinimum, outcome, post, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
+  type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 import { SourcePage } from "./SourcePage";
 import { SourcePreview } from "./SourcePreview";
@@ -17,19 +18,24 @@ type Selection = { vehicleId: string; sessionId: string; nonce: number };
 
 function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
   const copy = outcome[diagnosis.status];
+  const unusable = unusableDiagnosis(diagnosis);
   const [expanded, setExpanded] = useState(false);
   const metricsId = useId();
   return <article className={`garage-result garage-result--${diagnosis.status}`}>
     <div className="garage-result-main">
       <span className="garage-indicator" aria-hidden="true">{copy.icon}</span>
       <div>
-        <h2>{copy.title}</h2>
-        {diagnosis.anomaly_title && <strong>{diagnosis.anomaly_title}</strong>}
-        <p>{diagnosis.description}</p>
+        <h2>{unusable ?? copy.title}</h2>
+        {!unusable && diagnosis.anomaly_title && <strong>Инженерная гипотеза — {diagnosis.anomaly_title}</strong>}
+        {unusable ? <p>По этой записи нельзя сделать вывод о двигателе или оформить заявку.
+          {diagnosis.confidence !== null && diagnosis.confidence < confidenceMinimum
+            && <> Минимальная уверенность для вывода — {scoreLabel(confidenceMinimum)}.</>}
+        </p>
+          : <p>{diagnosis.description}</p>}
         {diagnosis.signal_quality === "warning" && <p className="garage-caution">⚠ Запись с помехами</p>}
       </div>
     </div>
-    <div className="garage-next"><strong>Следующий шаг</strong><p>{copy.next}</p></div>
+    <div className="garage-next"><strong>Следующий шаг</strong><p>{unusable ? outcome.check_failed.next : copy.next}</p></div>
     <div className="garage-telemetry">
       <button type="button" className="metrics-toggle" aria-expanded={expanded} aria-controls={metricsId}
         onClick={() => setExpanded(open => !open)}>
@@ -38,11 +44,11 @@ function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
       <div id={metricsId} className="metrics-fold" data-open={expanded} inert={!expanded}>
         <div><dl>
         <div><dt>Оценка отклонения</dt><dd>{scoreLabel(diagnosis.anomaly_score)}</dd></div>
-        <div><dt>Уверенность модели</dt><dd>{scoreLabel(diagnosis.confidence)}</dd></div>
+        <div><dt>Уверенность модели</dt><dd>{scoreLabel(diagnosis.confidence)} · порог {scoreLabel(confidenceMinimum)}</dd></div>
         <div><dt>Качество сигнала</dt><dd>{qualityLabel[diagnosis.signal_quality]}</dd></div>
         <div><dt>Версия модели</dt><dd>{diagnosis.model_version}</dd></div>
         <div><dt>Источник результата</dt><dd>Mock ML · {diagnosis.session_id}</dd></div>
-        {diagnosis.anomaly_type && <div><dt>Код сигнала</dt><dd>{diagnosis.anomaly_type}</dd></div>}
+        {!unusable && diagnosis.anomaly_type && <div><dt>Код сигнала</dt><dd>{diagnosis.anomaly_type}</dd></div>}
       </dl></div>
       </div>
     </div>
@@ -351,7 +357,7 @@ export function Mechanic({ profile, vehicles, selection }: {
           {outgoing && <ChatTurn user animate key="outgoing"><p>{outgoing}</p></ChatTurn>}
           {(restoring || busy || dialog?.pending) && <ChatWait label={restoring ? "Восстанавливаю диалог" : outgoing || dialog?.pending ? "Ищу в руководствах" : "Выполняю запрос"}/>}
           {error && <p className="garage-error" role="alert">{error}</p>}
-          {dialog?.diagnosis?.status === "anomaly" && !dialog.ticket &&
+          {dialog?.diagnosis?.status === "anomaly" && !unusableDiagnosis(dialog.diagnosis) && !dialog.ticket &&
             <button className="garage-ticket-action" disabled={locked || dialog.pending} onClick={() => void act("ticket")}>Создать заявку</button>}
         </div>
         </div>
@@ -369,8 +375,12 @@ export function Mechanic({ profile, vehicles, selection }: {
         </div>
       </section>
       </div>
-      {dialog?.ticket && <TicketPreview key={dialog.ticket.id} profile={profile} dialogId={dialog.dialog_id}
-        ticket={dialog.ticket} evidence={evidence} openSource={openSource}
+      {dialog?.ticket && !(dialog.diagnosis && unusableDiagnosis(dialog.diagnosis))
+        && <TicketPreview key={`${dialog.ticket.id}:${dialog.ticket.version}`} profile={profile}
+        dialogId={dialog.dialog_id} dialogVersion={dialog.version} warning={dialog.diagnosis?.signal_quality === "warning"}
+        confirmationDisabled={locked || Boolean(dialog.pending) || dialog.diagnosis?.status !== "anomaly"
+          || Boolean(unusableDiagnosis(dialog.diagnosis))}
+        ticket={dialog.ticket} evidence={evidence} openSource={openSource} onRefresh={() => void act("ticket")}
         onChange={(ticket) => setDialog((current) => current?.dialog_id === dialog.dialog_id ? { ...current, ticket } : current)}/>}
     </section>
     {source && dialog && <SourcePage profile={profile} dialogId={dialog.dialog_id} source={source} back={closeSource}/>}
