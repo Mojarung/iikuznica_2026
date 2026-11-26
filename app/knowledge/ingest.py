@@ -18,11 +18,17 @@ from app.knowledge.catalog import MANUALS, VISUALLY_VERIFIED, applicable_engines
 from app.knowledge.embeddings import MODEL_REVISION
 from app.knowledge.scope_regions import shared_procedures
 
-EXTRACTOR = "pdfium-lines-v7"
+EXTRACTOR = "pdfium-lines-v8"
 PREPARED = Path(os.getenv("PREPARED_PATH", "prepared"))
 HEADING_LETTERS = re.compile(r"[а-яa-zё]", re.I)
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\u00ad]")
 DASH = str.maketrans({"\uf02d": "–", "\uf0b7": "•", "\u00a0": " "})
+MODEL_LABEL = r"[А-ЯЁA-Z]{2,6}[-–—]\d[А-ЯЁA-Z0-9.-]*"
+MODEL_COLUMNS = re.compile(rf"{MODEL_LABEL}(?:\s+{MODEL_LABEL})+")
+NUMBERED_GENERAL_SECTION = re.compile(
+    r"^\d+(?:\.\d+)+\s+(?:общие\s+(?:положения|технические\s+требования)|"
+    r"основные\s+технические\s+характеристики)\b", re.I,
+)
 
 
 def sha256_file(path):
@@ -183,7 +189,8 @@ def page_fragments(manual, page, number, digest, section="", use_ocr=False):
         )):
             sections.append((section, pending))
             pending = []
-        if upper_heading(line):
+        # A row of model labels may scope a table, but not the next numbered general section.
+        if upper_heading(line) or (MODEL_COLUMNS.fullmatch(section) and NUMBERED_GENERAL_SECTION.match(line)):
             if pending:
                 sections.append((section, pending))
                 pending = []

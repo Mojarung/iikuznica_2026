@@ -88,6 +88,13 @@ def test_layout_line_breaks_reconstruct_search_terms_without_touching_source():
     assert lexical_terms("произвести регули-\nровку") == lexical_terms("произвести регулировку")
 
 
+def test_search_terms_match_workshop_abbreviations_to_formal_shaft_names():
+    from app.knowledge.retrieve import lexical_terms
+
+    assert lexical_terms("распредвалами") == lexical_terms("распределительными валами")
+    assert lexical_terms("коленвала") == lexical_terms("коленчатого вала")
+
+
 def test_requested_manual_type_and_table_row_beat_repeated_topic_in_another_document():
     from app.knowledge.retrieve import rank, requested_manuals
 
