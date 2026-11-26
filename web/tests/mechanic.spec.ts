@@ -62,6 +62,7 @@ async function stubService(page: Page, sourceEvidence = evidence) {
       quarantined = Boolean(request.postDataJSON().reason);
       return route.fulfill({ json: {} });
     }
+    if (path === "/api/dialogs" && request.method() === "GET") return route.fulfill({json:{items:[], has_more:false}});
     if (path === "/api/dialogs") {
       expect(request.postDataJSON()).toEqual({ vehicle_id: vehicle.vehicle_id, session_id: "S-0009" });
       return route.fulfill({ json: dialog() });
@@ -227,6 +228,7 @@ async function stubContextSwitch(page: Page, delayed: DelayedRequest) {
     if (path === "/api/fleet/" + anotherVehicle.vehicle_id) return route.fulfill({
       json: { vehicle: anotherVehicle, sessions: [anotherSession], tickets: [] },
     });
+    if (path === "/api/dialogs" && request.method() === "GET") return route.fulfill({json:{items:[], has_more:false}});
     if (path === "/api/dialogs") {
       if (request.postDataJSON().vehicle_id === vehicle.vehicle_id) {
         if (delayed === "create") return hold(() => route.fulfill({ json: previous }));
