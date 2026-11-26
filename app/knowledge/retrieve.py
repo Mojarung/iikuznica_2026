@@ -69,6 +69,35 @@ def characteristic_row(question, hit):
                for line in text.splitlines())
 
 
+def descriptive_table_answer(engine, question, hits):
+    """Read a self-contained textual label/value row from a requested specification table."""
+    if not CHARACTERISTIC.search(question) or not re.search(
+        r"\b(?:как\s+устроен\w*|како(?:й|го)\s+тип\w*|какая\s+конструкция)\b", question, re.I
+    ):
+        return None
+    requested = set(lexical_terms(topical_question(question)))
+    choices = {}
+    for hit in hits:
+        if (hit.get("quality") != "text_layer" or engine not in hit["engine_scope"]
+                or not characteristic_row(question, hit)):
+            continue
+        lines = hit["text"].splitlines()
+        for index, line in enumerate(lines):
+            row = re.fullmatch(r"([А-ЯЁ][а-яё-]+(?:\s+[а-яё-]+){1,4})\s+([А-ЯЁ][а-яё-]+[а-яё ,.-]*)", line)
+            if not row or row[2].endswith((",", "-", ":")):
+                continue
+            label = set(lexical_terms(row[1]))
+            if len(label) < 2 or not label <= requested:
+                continue
+            if index + 1 < len(lines) and re.match(r"\s*[а-яё]", lines[index + 1]):
+                continue
+            choices.setdefault(line, hit | {"quote": line, "quoted_lines": [index + 1, index + 1]})
+    if len(choices) == 1:
+        line, source = next(iter(choices.items()))
+        return {"kind": "evidence", "text": f"«{line}»", "evidence": [source]}
+    return None
+
+
 @lru_cache(maxsize=8192)
 def lexical_terms(text):
     text = re.sub(r"(?<=\d),(?=\d)", ".", text.casefold().replace("ё", "е"))

@@ -22,6 +22,7 @@ from app.integrations.ml import diagnose
 from app.knowledge.norms import TechnicalNorm
 from app.knowledge.extract_norm import extract_norm_reply
 from app.knowledge.procedure import procedure_reply
+from app.knowledge.retrieve import descriptive_table_answer
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
 TICKET_REQUEST = re.compile(
@@ -212,7 +213,8 @@ class Agent:
         if compound and all(part_replies):
             reply = compound
         elif not automatic and (parts or not reply.get("subject")):
-            excerpt = (extract_norm_reply(state["engine"], question, candidates)
+            excerpt = (descriptive_table_answer(state["engine"], question, candidates)
+                       or extract_norm_reply(state["engine"], question, candidates)
                        or procedure_reply(state["engine"], question, candidates)
                        or self.pick_excerpt(state, question, candidates))
             reply = excerpt or compound or reply
