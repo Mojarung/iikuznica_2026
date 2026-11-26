@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { dialogPath, type Evidence, type Profile, request } from "./api";
+import { dialogPath, type Evidence, evidenceLabel, type Profile, request } from "./api";
 
 export function SourcePage({ profile, dialogId, source, back }: {
   profile: Profile;
@@ -66,9 +66,9 @@ export function SourcePage({ profile, dialogId, source, back }: {
     </div>
     <div className="source-layout">
       <aside className="panel source-context">
-        <h2>Основание</h2>
+        <h2>{evidenceLabel(source)}</h2>
         {source.section && <p className="source-section">{source.section}</p>}
-        <blockquote>{source.text}</blockquote>
+        <blockquote>{source.quote ?? source.text}</blockquote>
         <p className="muted">Применимость<br/>
           <strong>{Array.isArray(source.engine_scope) ? source.engine_scope.join(", ") : source.engine_scope}</strong>
         </p>

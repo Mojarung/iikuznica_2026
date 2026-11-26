@@ -18,7 +18,7 @@ const evidence = {
   source_id: "source-1", manual_id: "236-re", manual: "236-3902150-Б РЭ",
   revision: "издание 2018", pdf_page: 31, engine_scope: ["ЯМЗ-236М2"],
   section: "Регулировка зазоров", text: "Проверьте зазор на холодном двигателе.",
-  bbox: [0.15, 0.21, 0.79, 0.31],
+  bbox: [0.15, 0.21, 0.79, 0.31], verified: true,
 };
 const id = "dialog-test";
 const diagnosis = {
@@ -32,7 +32,7 @@ const draft = {
   vehicle_id: vehicle.vehicle_id, session_id: vehicle.latest.session_id, anomaly_type: "F01",
 };
 
-async function stubService(page: Page) {
+async function stubService(page: Page, sourceEvidence = evidence) {
   const diagnosisRequests: unknown[] = [];
   const confirmations: unknown[] = [];
   const patchRequests: unknown[] = [];
@@ -73,7 +73,7 @@ async function stubService(page: Page) {
     }
     if (path === base + "/messages") {
       messages.push({ role: "user", text: request.postDataJSON().question });
-      messages.push({ role: "assistant", text: "В руководстве есть процедура проверки зазора.", evidence: [evidence] });
+      messages.push({ role: "assistant", text: "Результат поиска в руководстве.", evidence: [sourceEvidence] });
       return route.fulfill({ json: dialog() });
     }
     if (path === base + "/sources/source-1/page") return route.fulfill({
@@ -162,3 +162,131 @@ test("главный механик видит изменение сводки �
   await expect(page.getByText("Карантин", { exact: true }).first()).toBeVisible();
   await expect(page.getByLabel("В карантине")).toContainText("1");
 });
+
+test("непроверенный фрагмент явно обозначен в диалоге и на странице руководства", async ({ page }) => {
+  await stubService(page, { ...evidence, verified: false });
+  await page.goto("/");
+  const question = page.getByRole("textbox", { name: "Вопрос механику" });
+  await question.fill("Где описана регулировка зазоров?");
+  await question.press("Enter");
+  const candidate = page.getByRole("button", { name: /Фрагмент для сверки.*PDF 31/ });
+  await expect(candidate).toBeVisible();
+  await candidate.click();
+  await expect(page.getByRole("heading", { name: "Фрагмент для сверки" })).toBeVisible();
+});
+
+const anotherVehicle = {
+  ...vehicle, vehicle_id: "P456AT178", garage_no: "Г-101", model: "МАЗ-5337", engine_model: "ЯМЗ-536",
+  latest: { session_id: "S-0003", checked_at: "2026-11-19T13:30:00+03:00", status: "check_failed" },
+  reason: "Повторить запись",
+};
+const anotherSession = {
+  ...anotherVehicle.latest, anomaly_score: null, confidence: null, signal_quality: "bad", model_version: "mock-v1",
+};
+
+type DelayedRequest = "restore" | "create" | "diagnose";
+
+async function stubContextSwitch(page: Page, delayed: DelayedRequest) {
+  let enter = () => {};
+  let release = () => {};
+  let finish = () => {};
+  const waiting = new Promise<void>((resolve) => { enter = resolve; });
+  const postpone = new Promise<void>((resolve) => { release = resolve; });
+  const completed = new Promise<void>((resolve) => { finish = resolve; });
+  const hold = async (respond: () => Promise<void>) => {
+    enter();
+    await postpone;
+    try { await respond(); }
+    finally { finish(); }
+  };
+  const previous = {
+    dialog_id: id, version: 1, vehicle_id: vehicle.vehicle_id, session_id: "S-0009",
+    messages: [], diagnosis: null, ticket: null,
+  };
+  const previousResult = {
+    ...previous, version: 2, diagnosis, ticket: draft,
+    messages: [{ role: "assistant", text: "Ответ для прежней машины.", evidence: [evidence] }],
+  };
+  const current = {
+    dialog_id: "dialog-next", version: 1, vehicle_id: anotherVehicle.vehicle_id, session_id: "S-0003",
+    messages: [], diagnosis: null, ticket: null,
+  };
+  let currentResult = current as typeof current & { diagnosis: typeof anotherSession | null };
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/fleet") return route.fulfill({
+      json: { counts: { normal: 0, attention: 2, quarantine: 0 }, vehicles: [vehicle, anotherVehicle] },
+    });
+    if (path === "/api/fleet/" + vehicle.vehicle_id) return route.fulfill({ json: { vehicle, sessions, tickets: [] } });
+    if (path === "/api/fleet/" + anotherVehicle.vehicle_id) return route.fulfill({
+      json: { vehicle: anotherVehicle, sessions: [anotherSession], tickets: [] },
+    });
+    if (path === "/api/dialogs") {
+      if (request.postDataJSON().vehicle_id === vehicle.vehicle_id) {
+        if (delayed === "create") return hold(() => route.fulfill({ json: previous }));
+        return route.fulfill({ json: previous });
+      }
+      expect(request.postDataJSON()).toEqual({ vehicle_id: anotherVehicle.vehicle_id, session_id: "S-0003" });
+      return route.fulfill({ json: current });
+    }
+    if (path === "/api/dialogs/" + id) {
+      if (delayed === "restore") return hold(() => route.fulfill({ json: previousResult }));
+      return route.fulfill({ json: previousResult });
+    }
+    if (path === "/api/dialogs/" + id + "/diagnose") {
+      if (delayed === "diagnose") return hold(() => route.fulfill({ json: previousResult }));
+      return route.fulfill({ json: previousResult });
+    }
+    if (path === "/api/dialogs/dialog-next/diagnose") {
+      currentResult = {
+        ...current, version: 2,
+        diagnosis: {
+          ...anotherSession, vehicle_id: anotherVehicle.vehicle_id, anomaly_type: null, anomaly_title: null,
+          description: "Запись отбракована",
+        },
+      } as typeof currentResult;
+      return route.fulfill({ json: currentResult });
+    }
+    if (path === "/api/dialogs/dialog-next") return route.fulfill({ json: currentResult });
+    return route.fulfill({ status: 404, json: { detail: "unexpected test request" } });
+  });
+  return { waiting, release, completed };
+}
+
+for (const delayed of ["restore", "create", "diagnose"] as const) {
+  test(`выбор из парка не пропускает ответ предыдущей машины (${delayed})`, async ({ page }) => {
+    const pending = await stubContextSwitch(page, delayed);
+    if (delayed === "restore") await page.addInitScript((dialogId) => {
+      if (sessionStorage.getItem("test-initialized")) return;
+      sessionStorage.setItem("test-initialized", "1");
+      sessionStorage.setItem("mechanic-dialog:mechanic", dialogId);
+    }, id);
+    await page.goto(delayed === "restore" ? "/#source=source-1" : "/");
+    const action = page.getByRole("button", { name: "Получить результат диагностики" });
+    try {
+      if (delayed !== "restore") await action.click();
+      await pending.waiting;
+      await page.getByRole("button", { name: "Парк" }).click();
+      await page.getByRole("button", { name: /P456AT178/ }).click();
+      await page.getByRole("button", { name: "Открыть последнюю проверку" }).click();
+      await expect(page.getByLabel("Машина", { exact: true })).toHaveValue("P456AT178");
+      await expect(action).toBeEnabled({ timeout: 1200 });
+      await action.click();
+      await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
+    } finally {
+      pending.release();
+    }
+    await pending.completed;
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Заявка на дефектовку" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /236-3902150-Б/ })).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
+    await expect(page.getByLabel("Машина", { exact: true })).toHaveValue("P456AT178");
+    await expect(page.getByRole("heading", { name: "Заявка на дефектовку" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /236-3902150-Б/ })).toHaveCount(0);
+    await expect(page).not.toHaveURL(/#source=/);
+  });
+}
