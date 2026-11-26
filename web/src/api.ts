@@ -56,7 +56,12 @@ export interface Evidence {
   section: string;
   text: string;
   bbox?: number[] | null;
+  verified?: boolean;
+  quote?: string;
+  quoted_lines?: [number, number];
 }
+
+export const evidenceLabel = (source: Evidence) => source.verified === true ? "Основание" : "Фрагмент для сверки";
 
 export interface Reference {
   manual: string;

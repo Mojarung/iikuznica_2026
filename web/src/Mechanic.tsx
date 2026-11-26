@@ -1,6 +1,6 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  api, ApiError, type Check, checkDate, type Diagnosis, type Dialog, dialogPath, type Evidence,
+  api, ApiError, type Check, checkDate, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
   outcome, post, type Profile, qualityLabel, scoreLabel, type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 import { SourcePage } from "./SourcePage";
@@ -37,9 +37,13 @@ function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
 }
 
 function sourceFromLocation() {
-  const hash = window.location.hash;
-  if (!hash.startsWith("#source=")) return "";
-  return new URLSearchParams(hash.slice(1)).get("source") ?? "";
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  return { sourceId: params.get("source"), dialogId: params.get("dialog") };
+}
+
+function clearSourceLocation() {
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  return sourceFromLocation();
 }
 
 export function Mechanic({ profile, vehicles, selection }: {
@@ -57,48 +61,64 @@ export function Mechanic({ profile, vehicles, selection }: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(!selection && Boolean(sessionStorage.getItem(storageKey)));
-  const [sourceId, setSourceId] = useState(sourceFromLocation);
-  const actionLock = useRef(false);
+  const [linkedSource, setLinkedSource] = useState(sourceFromLocation);
+  const turnRequest = useRef<AbortController | null>(null);
+  const historyRequest = useRef<AbortController | null>(null);
+  const pendingRequest = useRef<AbortController | null>(null);
   const openingSource = useRef<HTMLButtonElement | null>(null);
   const previousSelection = useRef<number | undefined>(undefined);
   const context = vehicles.find((vehicle) => vehicle.vehicle_id === vehicleId);
   const evidence = dialog?.messages.flatMap((message) => message.evidence ?? []) ?? [];
-  const source = evidence.find((item) => item.source_id === sourceId);
+  const source = linkedSource.dialogId === dialog?.dialog_id
+    ? evidence.find((item) => item.source_id === linkedSource.sourceId)
+    : undefined;
 
   useEffect(() => {
     const id = sessionStorage.getItem(storageKey);
-    if (!id || selection) return;
-    const controller = new AbortController();
-    api<Dialog>(profile, dialogPath(id), { signal: controller.signal })
-      .then((saved) => {
-        if (controller.signal.aborted) return;
-        setDialog(saved);
-        setVehicleId(saved.vehicle_id);
-        setSessionId(saved.session_id);
-      })
-      .catch((failure) => {
-        if (controller.signal.aborted) return;
-        if (failure instanceof ApiError && [403, 404].includes(failure.status)) {
-          sessionStorage.removeItem(storageKey);
-        } else {
-          setError(failure.message);
-        }
-      })
-      .finally(() => { if (!controller.signal.aborted) setRestoring(false); });
-    return () => controller.abort();
+    if (id && !selection) {
+      const controller = new AbortController();
+      turnRequest.current = controller;
+      api<Dialog>(profile, dialogPath(id), { signal: controller.signal })
+        .then((saved) => {
+          if (controller.signal.aborted) return;
+          setDialog(saved);
+          if (saved.vehicle_id !== vehicleId) {
+            historyRequest.current?.abort();
+            setSessions([]);
+          }
+          setVehicleId(saved.vehicle_id);
+          setSessionId(saved.session_id);
+        })
+        .catch((failure) => {
+          if (controller.signal.aborted) return;
+          if (failure instanceof ApiError && [403, 404].includes(failure.status)) {
+            sessionStorage.removeItem(storageKey);
+          } else {
+            setError(failure.message);
+          }
+        })
+        .finally(() => {
+          if (turnRequest.current !== controller) return;
+          turnRequest.current = null;
+          setRestoring(false);
+        });
+    }
+    return () => {
+      turnRequest.current?.abort();
+      turnRequest.current = null;
+    };
   }, [profile, storageKey]); // Restore only on entry. Fleet selection starts a new context.
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!selection || selection.nonce === previousSelection.current) return;
     previousSelection.current = selection.nonce;
     choose(selection.vehicleId, selection.sessionId);
-    setRestoring(false);
   }, [selection]);
 
   useEffect(() => {
     if (!vehicleId) return;
     const controller = new AbortController();
-    setSessions([]);
+    historyRequest.current = controller;
     api<VehicleHistory>(profile, vehiclePath(vehicleId), { signal: controller.signal })
       .then((history) => {
         if (controller.signal.aborted) return;
@@ -112,6 +132,7 @@ export function Mechanic({ profile, vehicles, selection }: {
   useEffect(() => {
     if (!pendingId) return;
     const controller = new AbortController();
+    pendingRequest.current = controller;
     let timer: number;
     const deadline = Date.now() + 20_000;
     async function refresh() {
@@ -132,52 +153,71 @@ export function Mechanic({ profile, vehicles, selection }: {
   }, [pendingId, profile]);
 
   useEffect(() => {
-    const onHistory = () => setSourceId(sourceFromLocation());
+    const onHistory = () => setLinkedSource(sourceFromLocation());
     window.addEventListener("popstate", onHistory);
     return () => window.removeEventListener("popstate", onHistory);
   }, []);
 
   useEffect(() => {
-    if (!sourceId && openingSource.current) openingSource.current.focus();
-  }, [sourceId]);
+    if (!linkedSource.sourceId && openingSource.current) openingSource.current.focus();
+  }, [linkedSource]);
 
   function choose(vid: string, sid: string) {
     if (vid === vehicleId && sid === sessionId && dialog) return;
+    turnRequest.current?.abort();
+    turnRequest.current = null;
+    pendingRequest.current?.abort();
+    openingSource.current = null;
+    if (vid !== vehicleId) {
+      historyRequest.current?.abort();
+      setSessions([]);
+    }
     setVehicleId(vid);
     setSessionId(sid);
     setDialog(undefined);
     setQuestion("");
     setError("");
-    setSourceId("");
+    setBusy(false);
+    setRestoring(false);
     sessionStorage.removeItem(storageKey);
-    if (sourceFromLocation()) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    setLinkedSource(sourceFromLocation().sourceId ? clearSourceLocation() : sourceFromLocation());
   }
 
   async function act(endpoint: "diagnose" | "messages" | "ticket", text?: string) {
-    if (actionLock.current || dialog?.pending || !vehicleId || !sessionId) return;
-    actionLock.current = true;
+    if (turnRequest.current || dialog?.pending || !vehicleId || !sessionId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    turnRequest.current = controller;
     setBusy(true);
     setError("");
     let active = dialog;
     try {
       if (!active) {
-        active = await api<Dialog>(profile, "/dialogs", post({ vehicle_id: vehicleId, session_id: sessionId }));
+        active = await api<Dialog>(profile, "/dialogs", {
+          ...post({ vehicle_id: vehicleId, session_id: sessionId }), signal,
+        });
+        if (signal.aborted) return;
         setDialog(active);
         sessionStorage.setItem(storageKey, active.dialog_id);
       }
-      const updated = await api<Dialog>(profile, dialogPath(active.dialog_id) + "/" + endpoint,
-        post({ version: active.version, ...(text !== undefined ? { question: text } : {}) }));
+      const updated = await api<Dialog>(profile, dialogPath(active.dialog_id) + "/" + endpoint, {
+        ...post({ version: active.version, ...(text !== undefined ? { question: text } : {}) }), signal,
+      });
+      if (signal.aborted) return;
       setDialog(updated);
       if (endpoint === "messages") setQuestion("");
     } catch (failure) {
+      if (signal.aborted) return;
       setError((failure as Error).message);
       if (failure instanceof ApiError && failure.status === 409 && active) {
-        const latest = await api<Dialog>(profile, dialogPath(active.dialog_id)).catch(() => undefined);
-        if (latest) setDialog(latest);
+        const latest = await api<Dialog>(profile, dialogPath(active.dialog_id), { signal }).catch(() => undefined);
+        if (!signal.aborted && latest) setDialog(latest);
       }
     } finally {
-      actionLock.current = false;
-      setBusy(false);
+      if (turnRequest.current === controller) {
+        turnRequest.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -187,17 +227,16 @@ export function Mechanic({ profile, vehicles, selection }: {
   }
 
   function openSource(entry: Evidence, opener: HTMLButtonElement) {
+    if (!dialog) return;
     openingSource.current = opener;
-    window.history.pushState({ mechanicSource: true }, "", "#source=" + encodeURIComponent(entry.source_id));
-    setSourceId(entry.source_id);
+    const anchor = new URLSearchParams({ source: entry.source_id, dialog: dialog.dialog_id });
+    window.history.pushState({ mechanicSource: true }, "", "#" + anchor);
+    setLinkedSource(sourceFromLocation());
   }
 
   function closeSource() {
     if (window.history.state?.mechanicSource) window.history.back();
-    else {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
-      setSourceId("");
-    }
+    else setLinkedSource(clearSourceLocation());
   }
 
   const visibleVehicles = vehicles.filter(({ vehicle_id, garage_no }) =>
@@ -259,7 +298,7 @@ export function Mechanic({ profile, vehicles, selection }: {
                   {(message.evidence ?? []).map((entry) =>
                     <button type="button" className="source-card" key={entry.source_id}
                       onClick={(event) => openSource(entry, event.currentTarget)}>
-                      <span className="source-title">Основание</span>
+                      <span className="source-title">{evidenceLabel(entry)}</span>
                       <strong>{entry.manual} · PDF {entry.pdf_page}</strong>
                       <span className="source-excerpt">{entry.text}</span>
                     </button>)}
