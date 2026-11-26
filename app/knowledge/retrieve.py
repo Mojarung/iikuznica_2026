@@ -14,13 +14,14 @@ from pathlib import Path
 
 import psycopg
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import UnexpectedResponse
 from redis import Redis
 from redis.exceptions import RedisError
 from snowballstemmer import stemmer
 
 from app.knowledge.catalog import MANUALS
 from app.knowledge.embeddings import MODEL_REVISION, vectors
-from app.knowledge.ingest import PdfDocument, read_rows, sha256_file
+from app.knowledge.ingest import PdfDocument, archived_path, read_rows, sha256_file
 
 LOG = logging.getLogger(__name__)
 PDF_LOCK = threading.Lock()
@@ -153,7 +154,8 @@ class Knowledge:
         version = self._version(fleet_id, engine)
         if version is None:
             return []
-        key_context = (fleet_id, engine, version, MODEL_REVISION, mode, limit, " ".join(question.casefold().split()))
+        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-2",
+                       mode, limit, " ".join(question.casefold().split()))
         key = "manual-search:" + hashlib.sha256(json.dumps(key_context, ensure_ascii=False).encode()).hexdigest()
         try:
             cached = self.cache.get(key)
@@ -182,7 +184,7 @@ class Knowledge:
                     models.Prefetch(query=sparse_query, using="words", filter=engine_filter, limit=count),
                     models.Prefetch(query=query_vector, using="semantic", filter=engine_filter, limit=count),
                 ],
-                query=models.FusionQuery(fusion=models.Fusion.RRF),
+                query=models.RrfQuery(rrf=models.Rrf(weights=[2.0, 1.0])),
             ).points
         else:
             points = self.client.query_points(**params, query=sparse_query, using="words").points
@@ -196,24 +198,45 @@ class Knowledge:
 
     def find(self, fleet_id, engine, source_id):
         try:
-            uuid.UUID(str(source_id))
+            source_id = str(uuid.UUID(str(source_id)))
         except ValueError:
             return None
         if self.local:
-            return next((hit for hit in self._local_corpus()
-                         if hit["source_id"] == source_id and engine in hit["engine_scope"]), None)
-        active_version = self._version(fleet_id, engine)
-        if active_version is None:
+            for manifest in self.prepared.glob("*/manifest.json"):
+                if hit := self._find_prepared(manifest.parent, engine, source_id):
+                    return hit
             return None
         with psycopg.connect(self.settings.database_url, connect_timeout=2) as connection:
-            previous = connection.execute(
-                "SELECT version FROM knowledge_versions WHERE indexed_at IS NOT NULL AND NOT active "
-                "ORDER BY indexed_at DESC"
+            versions = connection.execute(
+                """SELECT v.version FROM knowledge_versions v WHERE v.indexed_at IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM vehicles WHERE fleet_id = %s AND profile->>'engine_model' = %s)
+                   ORDER BY v.active DESC, v.indexed_at DESC""", (fleet_id, engine),
             ).fetchall()
-        for version in [active_version, *(value[0] for value in previous)]:
-            for found in self.client.retrieve(f"manuals_{version}", [str(source_id)], with_payload=True):
+        for (version,) in versions:
+            try:
+                results = self.client.retrieve(f"manuals_{version}", [source_id], with_payload=True)
+            except UnexpectedResponse as exc:
+                if exc.status_code != 404:
+                    raise
+                results = []
+            for found in results:
                 if found.payload and engine in found.payload["engine_scope"]:
                     return found.payload
+        for (version,) in versions:
+            if hit := self._find_prepared(self.prepared / version, engine, source_id):
+                return hit
+        return None
+
+    @staticmethod
+    def _find_prepared(folder, engine, source_id):
+        for manual in MANUALS.values():
+            rows = folder / f"{manual.id}.jsonl"
+            if engine not in manual.engines or not rows.is_file():
+                continue
+            for row in read_rows(rows):
+                for hit in row["fragments"]:
+                    if hit["source_id"] == source_id and engine in hit["engine_scope"]:
+                        return hit
         return None
 
     def original(self, fleet_id, engine, source_id):
@@ -221,13 +244,15 @@ class Knowledge:
         return self._original(hit) if hit is not None else None
 
     def _original(self, hit):
-        path = self.settings.manuals_path / MANUALS[hit["manual_id"]].filename
-        try:
-            stat = path.stat()
-            if original_digest(path, stat.st_mtime_ns, stat.st_size) == hit["source_sha256"]:
-                return path
-        except FileNotFoundError:
-            pass
+        digest = hit["source_sha256"]
+        for path in (archived_path(self.prepared, digest),
+                     self.settings.manuals_path / MANUALS[hit["manual_id"]].filename):
+            try:
+                stat = path.stat()
+                if original_digest(path, stat.st_mtime_ns, stat.st_size) == digest:
+                    return path
+            except FileNotFoundError:
+                continue
         return None
 
     def render(self, fleet_id, engine, source_id):

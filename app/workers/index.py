@@ -10,10 +10,13 @@ from pathlib import Path
 import pika
 import psycopg
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from app.config import Settings
 from app.knowledge.embeddings import DIMENSIONS, vectors
-from app.knowledge.ingest import EXTRACTOR, prepared_manifest, read_rows, sha256_file, write_manual
+from app.knowledge.ingest import (
+    EXTRACTOR, archive_original, metadata_digest, prepared_manifest, read_rows, review_metadata, write_manual,
+)
 from app.knowledge.retrieve import evidence_text, sparse
 
 QUEUE = "digital-mechanic.manual-index"
@@ -69,7 +72,11 @@ class IndexWorker:
 
     def enqueue(self):
         version, _, entries = prepared_manifest(self.settings.manuals_path, self.prepared)
+        for entry in entries:
+            archive_original(self.settings.manuals_path, self.prepared, entry)
+        collection = f"manuals_{version}"
         with psycopg.connect(self.settings.database_url) as connection:
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (collection,))
             connection.execute(
                 "INSERT INTO knowledge_versions (version, extractor, expected_pages) "
                 "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
@@ -82,32 +89,82 @@ class IndexWorker:
                     [(version, entry["manual_id"], entry["sha256"], entry["pages"])
                      for entry in entries],
                 )
+            self.reconcile(connection, version, collection)
             pending = connection.execute(
                 "SELECT manual_id, sha256 FROM knowledge_documents WHERE version = %s "
                 "AND indexed_pages <> expected_pages", (version,),
             ).fetchall()
-        broker, channel = channel_for(self.settings.rabbitmq_url)
-        try:
-            for manual_id, digest in pending:
-                publish(channel, {"version": version, "manual_id": manual_id,
-                                  "sha256": digest, "extractor": EXTRACTOR, "attempt": 0})
-        finally:
-            broker.close()
-        if not pending:
+        if pending:
+            broker, channel = channel_for(self.settings.rabbitmq_url)
+            try:
+                for manual_id, digest in pending:
+                    publish(channel, {"version": version, "manual_id": manual_id,
+                                      "sha256": digest, "extractor": EXTRACTOR, "attempt": 0,
+                                      "review_digest": metadata_digest(review_metadata(manual_id, digest))})
+            finally:
+                broker.close()
+        else:
             self.activate(version)
         LOG.info("version=%s jobs_enqueued=%s", version, len(pending))
 
-    def ensure_collection(self, collection):
-        with psycopg.connect(self.settings.database_url) as connection:
-            connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (collection,))
-            if not self.client.collection_exists(collection):
-                self.client.create_collection(
-                    collection,
-                    vectors_config={"semantic": models.VectorParams(size=DIMENSIONS, distance=models.Distance.COSINE)},
-                    sparse_vectors_config={"words": models.SparseVectorParams(modifier=models.Modifier.IDF)},
-                )
-                self.client.create_payload_index(collection, field_name="engine_scope",
-                                                 field_schema=models.PayloadSchemaType.KEYWORD, wait=True)
+    def collection_points(self, collection):
+        if not self.client.collection_exists(collection):
+            return None
+        try:
+            return self.client.count(collection, exact=True).count
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
+    def reconcile(self, connection, version, collection):
+        expected = connection.execute(
+            """SELECT COALESCE(sum(p.fragment_count), 0) FROM knowledge_pages p
+               JOIN knowledge_documents d USING (version, manual_id)
+               WHERE p.version = %s AND d.indexed_pages = d.expected_pages""",
+            (version,),
+        ).fetchone()[0]
+        actual = self.collection_points(collection)
+        completed = connection.execute(
+            """SELECT EXISTS (SELECT 1 FROM knowledge_documents WHERE version = %s AND indexed_pages > 0)""",
+            (version,),
+        ).fetchone()[0]
+        if completed and (actual is None or actual < expected):
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext('knowledge-active-version'))")
+            broken_active = connection.execute(
+                "UPDATE knowledge_versions SET active = false WHERE version = %s AND active RETURNING version",
+                (version,),
+            ).fetchone()
+            connection.execute(
+                "UPDATE knowledge_documents SET indexed_pages = 0 WHERE version = %s", (version,),
+            )
+            if broken_active:
+                self.restore_previous(connection, version)
+            LOG.warning("version=%s repairing_points current=%s expected=%s", version, actual, expected)
+        if actual is None:
+            self.client.create_collection(
+                collection,
+                vectors_config={"semantic": models.VectorParams(size=DIMENSIONS, distance=models.Distance.COSINE)},
+                sparse_vectors_config={"words": models.SparseVectorParams(modifier=models.Modifier.IDF)},
+            )
+            self.client.create_payload_index(collection, field_name="engine_scope",
+                                             field_schema=models.PayloadSchemaType.KEYWORD, wait=True)
+
+    def restore_previous(self, connection, version):
+        previous = connection.execute(
+            """SELECT v.version, COALESCE((SELECT sum(fragment_count) FROM knowledge_pages p
+                                          WHERE p.version = v.version), 0)
+               FROM knowledge_versions v WHERE v.version <> %s AND v.indexed_at IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM knowledge_documents d WHERE d.version = v.version
+                                 AND d.indexed_pages <> d.expected_pages)
+               ORDER BY v.requested_at DESC""",
+            (version,),
+        ).fetchall()
+        for candidate, expected in previous:
+            if self.collection_points(f"manuals_{candidate}") == expected:
+                connection.execute("UPDATE knowledge_versions SET active = true WHERE version = %s", (candidate,))
+                LOG.info("version=%s temporarily_restored", candidate)
+                break
 
     def upload(self, collection, rows, vector_path):
         evidence = (fragment for row in rows for fragment in row["fragments"])
@@ -136,6 +193,7 @@ class IndexWorker:
         collection = f"manuals_{version}"
         # Process the same document only once concurrently, while independent manuals may run in parallel.
         with psycopg.connect(self.settings.database_url) as connection:
+            connection.execute("SELECT pg_advisory_xact_lock_shared(hashtext(%s))", (collection,))
             connection.execute(
                 "SELECT pg_advisory_xact_lock(hashtext(%s))", (f"{collection}:{manual_id}",),
             )
@@ -146,49 +204,58 @@ class IndexWorker:
             ).fetchone()
             if expected is None:
                 raise ValueError("unknown indexing event")
-            if expected[0] == expected[1]:
-                self.activate(version)
-                return
-            manual = MANUALS[manual_id]
-            source = self.settings.manuals_path / manual.filename
-            if sha256_file(source) != digest:
-                raise ValueError(f"PDF digest has changed: {manual_id}")
-            output = self.prepared / version
-            rows_path = output / f"{manual_id}.jsonl"
-            if not (output / "manifest.json").is_file() or not rows_path.is_file():
-                rows_path = write_manual(self.settings.manuals_path, output, {
-                    "manual_id": manual_id, "sha256": digest,
-                })
-            rows = list(read_rows(rows_path))
-            if [row["pdf_page"] for row in rows] != list(range(1, expected[0] + 1)):
-                raise ValueError("incomplete page manifest")
-            self.ensure_collection(collection)
-            self.upload(collection, rows, output / f"{manual_id}.vectors.jsonl")
-            with connection.cursor() as cursor:
-                cursor.executemany(
-                    """INSERT INTO knowledge_pages (version, manual_id, pdf_page, status, reason, fragment_count)
-                       VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (version, manual_id, pdf_page) DO UPDATE
-                       SET status = EXCLUDED.status, reason = EXCLUDED.reason, fragment_count = EXCLUDED.fragment_count""",
-                    [(version, manual_id, row["pdf_page"], row["status"], row.get("reason"),
-                      len(row["fragments"])) for row in rows],
-                )
-            connection.execute(
-                "UPDATE knowledge_documents SET indexed_pages = %s WHERE version = %s AND manual_id = %s",
-                (len(rows), version, manual_id),
-            )
+            if expected[0] != expected[1]:
+                self.index_manual(connection, collection, job, expected[0])
         self.activate(version)
 
+    def index_manual(self, connection, collection, job, pages):
+        version, manual_id, digest = job["version"], job["manual_id"], job["sha256"]
+        entry = {"manual_id": manual_id, "sha256": digest}
+        archive_original(self.settings.manuals_path, self.prepared, entry)
+        output = self.prepared / version
+        rows_path = output / f"{manual_id}.jsonl"
+        if not rows_path.is_file():
+            if job.get("review_digest") != metadata_digest(review_metadata(manual_id, digest)):
+                raise ValueError("review facts have changed; enqueue the current corpus")
+            rows_path = write_manual(self.settings.manuals_path, output, entry)
+        rows = list(read_rows(rows_path))
+        if [row["pdf_page"] for row in rows] != list(range(1, pages + 1)):
+            raise ValueError("incomplete page manifest")
+        if any(row["manual_id"] != manual_id or any(
+            fragment["source_sha256"] != digest or fragment["pdf_page"] != row["pdf_page"]
+            for fragment in row["fragments"]
+        ) for row in rows):
+            raise ValueError("prepared fragments do not match the source PDF")
+        self.upload(collection, rows, output / f"{manual_id}.vectors.jsonl")
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                """INSERT INTO knowledge_pages (version, manual_id, pdf_page, status, reason, fragment_count)
+                   VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (version, manual_id, pdf_page) DO UPDATE
+                   SET status = EXCLUDED.status, reason = EXCLUDED.reason, fragment_count = EXCLUDED.fragment_count""",
+                [(version, manual_id, row["pdf_page"], row["status"], row.get("reason"),
+                  len(row["fragments"])) for row in rows],
+            )
+        connection.execute(
+            "UPDATE knowledge_documents SET indexed_pages = %s WHERE version = %s AND manual_id = %s",
+            (len(rows), version, manual_id),
+        )
+
     def activate(self, version):
+        collection = f"manuals_{version}"
         with psycopg.connect(self.settings.database_url) as connection:
+            connection.execute("SELECT pg_advisory_xact_lock_shared(hashtext(%s))", (collection,))
             connection.execute("SELECT pg_advisory_xact_lock(hashtext('knowledge-active-version'))")
-            planned, actual, superseded = connection.execute(
+            planned, actual, fragments, pending, superseded = connection.execute(
                 """SELECT v.expected_pages,
                        (SELECT count(*) FROM knowledge_pages p WHERE p.version = v.version),
+                       COALESCE((SELECT sum(fragment_count) FROM knowledge_pages p WHERE p.version = v.version), 0),
+                       EXISTS (SELECT 1 FROM knowledge_documents d WHERE d.version = v.version
+                               AND d.indexed_pages <> d.expected_pages),
                        EXISTS (SELECT 1 FROM knowledge_versions latest WHERE latest.active
                                AND latest.requested_at > v.requested_at)
                    FROM knowledge_versions v WHERE v.version = %s""", (version,),
             ).fetchone()
-            if planned != actual or superseded:
+            if planned != actual or pending or superseded or self.collection_points(collection) != fragments:
                 return
             connection.execute("UPDATE knowledge_versions SET active = false WHERE active AND version <> %s", (version,))
             connection.execute(

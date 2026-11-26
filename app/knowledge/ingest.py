@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import uuid
 from contextlib import closing
+from dataclasses import asdict
 from pathlib import Path
 
 from pypdfium2 import PdfDocument, raw
@@ -26,6 +27,39 @@ DASH = str.maketrans({"\uf02d": "–", "\uf0b7": "•", "\u00a0": " "})
 def sha256_file(path):
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def archived_path(prepared, digest):
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise ValueError("Invalid PDF fingerprint")
+    return prepared / "originals" / f"{digest}.pdf"
+
+
+def archive_original(folder, prepared, entry):
+    digest = entry["sha256"]
+    target = archived_path(prepared, digest)
+    if target.is_file() and sha256_file(target) == digest:
+        return target
+    source = folder / MANUALS[entry["manual_id"]].filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.parent / f".{uuid.uuid4().hex}.pdf"
+    try:
+        shutil.copyfile(source, temporary)
+        if sha256_file(temporary) != digest:
+            raise ValueError(f"PDF fingerprint changed during preparation: {entry['manual_id']}")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
+def metadata_digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def review_metadata(manual_id, digest):
+    return [[page, asdict(passage)] for (key, page), passage in sorted(VISUALLY_VERIFIED.items())
+            if key == manual_id and passage.digest == digest]
 
 
 def compact(text):
@@ -116,7 +150,7 @@ def reviewed_evidence(manual, number, digest, lines):
     if end is None:
         return None
     hit = evidence(manual, number, digest, proof.section, list(manual.engines), lines[start:end + 1],
-                   f"reviewed-{proof.fault_code}")
+                   f"reviewed-{metadata_digest(asdict(proof))}")
     return hit | {"verified": True, "quality": "image_verified", "answer_text": proof.answer,
                   "fault_code": proof.fault_code}
 
@@ -195,13 +229,18 @@ def catalog(folder):
 
 
 def corpus_version(entries):
-    material = "\n".join(f"{item['manual_id']}:{item['sha256']}" for item in entries)
-    return hashlib.sha256(f"{EXTRACTOR}\n{MODEL_REVISION}\n{material}".encode()).hexdigest()[:24]
+    ordered = sorted(entries, key=lambda entry: entry["manual_id"])
+    return metadata_digest({
+        "extractor": EXTRACTOR,
+        "embedding": MODEL_REVISION,
+        "manuals": [{**entry, "reviewed": review_metadata(entry["manual_id"], entry["sha256"])}
+                    for entry in ordered],
+    })[:24]
 
 
 def write_manual(folder, output, entry, *, use_ocr=True):
     manual = MANUALS[entry["manual_id"]]
-    source = folder / manual.filename
+    source = archive_original(folder, output.parent, entry)
     output.mkdir(parents=True, exist_ok=True)
     target = output / f"{manual.id}.jsonl"
     temp = output / f".{manual.id}-{uuid.uuid4().hex}.tmp"
@@ -268,6 +307,8 @@ def main():
     for entry in entries:
         if not args.verify or not (output / f"{entry['manual_id']}.jsonl").is_file():
             write_manual(args.materials, output, entry, use_ocr=not args.no_ocr)
+        else:
+            archive_original(args.materials, args.output, entry)
     stats = verify(output, entries)
     manifest = {"version": version, "extractor": EXTRACTOR, "manuals": entries, **stats}
     temporary = output / f".{uuid.uuid4().hex}.json"
