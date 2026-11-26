@@ -275,7 +275,7 @@ export function Mechanic({ profile, vehicles, selection }: {
       </header>
       <aside className={"thread-machine" + (showMachine ? " is-open" : "")} id="thread-machine">
         {context && <aside className="garage-poster" aria-label="Паспорт машины">
-          <VehiclePhoto compactCredit model={context.model} engine={context.engine_model}/>
+          <VehiclePhoto model={context.model} engine={context.engine_model}/>
           <div className="garage-passport">
             <span className="garage-registration">{context.vehicle_id}</span>
             <h2>{context.model || context.make}</h2>
