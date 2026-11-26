@@ -66,6 +66,8 @@ CLAUSE_BREAK = re.compile(
 
 def question_parts(question):
     parts = [part.strip(" ,?") for part in CLAUSE_BREAK.split(question)]
+    if len(parts) == 2 and re.search(r"распредвал|распределительн\w*\s+вала?\b", parts[0], re.I):
+        parts[1] = re.sub(r"^(как\s+)вал\b", r"\1распределительный вал", parts[1], flags=re.I)
     return parts if 2 <= len(parts) <= 3 and all(parts) else []
 
 
