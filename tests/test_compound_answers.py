@@ -43,3 +43,13 @@ def test_matching_component_cannot_substitute_a_different_requested_property():
            "section": "Рабочая температура", "answer_text": "Рабочая температура антифриза составляет 90 °C."}
     assert matches_reviewed_topic(hit, "Какова рабочая температура антифриза?")
     assert not matches_reviewed_topic(hit, "Антифриз смешали с водой. При какой температуре смесь закипит?")
+
+
+def test_torque_for_unidentified_fastener_requests_its_designation():
+    with httpx.Client() as http:
+        result = Agent(Settings(llm_model=None), http, None).turn(
+            "question", fleet_id="demo", vehicle_id="demo", session_id="demo", engine="ЯМЗ-536",
+            question="Какой момент затяжки неопознанного болта?",
+        )
+    assert result["tool"] == "refuse"
+    assert "обозначение крепежа" in result["reply"]["text"]
