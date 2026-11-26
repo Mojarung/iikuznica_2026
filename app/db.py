@@ -33,4 +33,6 @@ def migrate(connection):
 def bootstrap(pool: ConnectionPool):
     with pool.connection() as connection:
         migrate(connection)
-        seed_fleet(connection, "demo", read_fleet(SEED))
+        vehicles = read_fleet(SEED)
+        for fleet_id in ("demo", "training"):
+            seed_fleet(connection, fleet_id, vehicles)
