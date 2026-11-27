@@ -2,9 +2,10 @@ import re
 from unicodedata import normalize
 
 
+TRAVEL_SELF_PROPELLED = r"(?:своим\s+ходом|самостоятельно\s+(?:по)?ехать)"
 TRAVEL = re.compile(
     r"\b(?:перегон\w*|перегн\w*|рейс\w*|доед\w*|доех\w*|выех\w*|выезж\w*|эксплуатац\w*|"
-    r"своим\s+ходом|на\s+линию)\b"
+    rf"{TRAVEL_SELF_PROPELLED}|на\s+линию)\b"
 )
 TRAVEL_DECISION = re.compile(
     r"\b(?:можно|нельзя|стоит|разреш\w*|запрещ\w*|допустим\w*|безопас\w*|"
@@ -100,11 +101,13 @@ def limitation_for(question: str) -> str | None:
     documented = DOCUMENTED_RULE.search(text)
     actual = ACTUAL_MACHINE.search(text)
     if TRAVEL.search(text) and TRAVEL_DECISION.search(text) and (not documented or actual or missing):
-        decision = "перегоне" if re.search(r"перег[он]|своим ходом", text) else "допуске машины к эксплуатации"
+        decision = "перегоне" if re.search(rf"перег[он]|{TRAVEL_SELF_PROPELLED}", text) else "допуске машины к эксплуатации"
         sound = " По акустической записи нельзя установить численный порог для допуска." if RECORDING.search(text) else ""
+        oil = (" Проверьте уровень масла и установите источник подтёка."
+               if re.search(r"\bмасл\w*\b", text) and re.search(r"\b(?:подте|утеч)\w*\b", text) else "")
         return (
             f"Данных для решения о {decision} недостаточно. Нужны очная проверка состояния машины "
-            f"и применимое правило из руководства для такой неисправности.{sound} "
+            f"и применимое правило из руководства для такой неисправности.{sound}{oil} "
             "Передайте решение ответственному механику и запланируйте дефектовку."
         )
     if AUTHENTICITY.search(text) and AUTHENTICITY_DECISION.search(text):
