@@ -1,8 +1,33 @@
+import httpx
 import pytest
+
+from app.agent import quote_reader
 
 from app.agent.quote_reader import (
     GroundedAnswer, Selection, compare_measured_difference, ground_answer, render_selection, source_excerpt,
 )
+
+
+def test_reader_deadline_during_recovery_remains_a_timeout(monkeypatch):
+    clock = iter((0, 0, 20))
+    monkeypatch.setattr(quote_reader, "perf_counter", lambda: next(clock))
+    engine = "ЯМЗ-536"
+    calls = []
+
+    def answer(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"message": {"content": '{"answer":"","passages":[]}'}})
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as http:
+        with pytest.raises(httpx.ReadTimeout, match="reader time budget exhausted"):
+            quote_reader.read_quotes(http, "http://reader.invalid", "fixture", engine,
+                                     "Как проверить герметичность?", [{
+                                         "source_id": "manual",
+                                         "engine_scope": [engine],
+                                         "text": "После запуска необходимо проверить герметичность соединения.",
+                                     }], verify=True, timeout=20)
+
+    assert calls == ["/api/chat"]
 
 
 def test_measured_difference_cannot_invert_the_manual_limit():
