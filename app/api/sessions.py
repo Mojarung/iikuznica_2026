@@ -325,7 +325,9 @@ def record_followup_action(agent, row, question):
             if len(manual_parts) == 1:
                 manual, = manual_parts
                 record = parts[0] if parts[1] == manual else parts[1]
-                if mentions_record(record) and classify(record) == "record":
+                follows_selected = (record_focused and RECORD_PROPERTY.search(record)
+                                    and not RECORD_BOUNDARY.search(record))
+                if mentions_record(record) and (follows_selected or classify(record) == "record"):
                     return "mixed", manual
         action = classify(question)
         if action == "mixed":

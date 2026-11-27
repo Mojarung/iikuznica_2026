@@ -134,24 +134,18 @@ def test_mixed_record_question_keeps_exact_manual_scope(manual_part, accepted):
         assert result["tool"] == "search_manuals"
 
 
-def test_split_mixed_question_classifies_only_the_record_part():
-    import json
-
+def test_split_mixed_question_keeps_the_selected_record():
     from app.agent.graph import Agent
     from app.api.sessions import record_followup_action
     from app.config import Settings
 
-    def complete(request):
-        data = json.loads(request.content)
-        assert json.loads(data["messages"][1]["content"]) == {
-            "question": "Какая у неё уверенность", "previous_source": "record",
-        }
-        return httpx.Response(200, json={"message": {"content": '{"action":"record"}'}})
+    def unexpected(request):
+        pytest.fail(f"an already selected record should not need a model call: {request.url.path}")
 
     row = {"engine": "ЗМЗ-5234.10", "session_id": "S-0134", "messages": [
         {"role": "assistant", "kind": "history", "record_session_id": "S-0134"},
     ]}
-    with httpx.Client(transport=httpx.MockTransport(complete)) as upstream:
+    with httpx.Client(transport=httpx.MockTransport(unexpected)) as upstream:
         agent = Agent(Settings(dialog_context_model="fixture"), upstream, Manuals())
         assert record_followup_action(agent, row, "Какая у неё уверенность и какой привод у насоса по РК?") == (
             "mixed", "какой привод у насоса по РК",
