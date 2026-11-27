@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from eval.photo.score_unmarked_oem import MANIFEST, score
+from eval.photo.score_unmarked_oem import MANIFEST, score, score_repeats
 
 
 @pytest.fixture
@@ -64,3 +64,18 @@ def test_rejects_incomplete_duplicate_or_mismatched_pairs(paired_report):
     changed = rows[0] | {"input_sha256": "wrong"}
     with pytest.raises(ValueError, match="Input hash differs"):
         score(manifest, [changed, *rows[1:]])
+
+
+def test_repeat_agreement_excludes_failures_and_changed_decisions(paired_report):
+    manifest, rows = paired_report
+    changed = rows[0] | {"observation": rows[0]["observation"] | {"trace": "none"}}
+    report = score_repeats(manifest, [rows, [changed, *rows[1:]], rows])
+    assert report["repeat_agreement"] == {"matched": 10, "complete": 11, "eligible": 12}
+
+
+def test_repeat_agreement_rejects_mixed_provider_models(paired_report):
+    manifest, rows = paired_report
+    first = [row | {"upstream_model": "model-one"} for row in rows]
+    changed = [row | {"upstream_model": "model-two"} for row in rows]
+    with pytest.raises(ValueError, match="provider returned different model identifiers"):
+        score_repeats(manifest, [first, changed])

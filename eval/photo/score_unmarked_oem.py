@@ -49,6 +49,15 @@ def summarize(rows):
     }
 
 
+def read_observation(row):
+    if error := row.get("error"):
+        return None, error
+    try:
+        return VARIANTS[row["variant"]][1].model_validate(row.get("observation")).model_dump(), None
+    except ValidationError:
+        return None, "ValidationError"
+
+
 def score(manifest, report):
     cases = {}
     for source in manifest.values():
@@ -68,13 +77,7 @@ def score(manifest, report):
         if row["input_sha256"] != case["jpeg_sha256"]:
             raise ValueError(f"Input hash differs for {key}")
         runs.add((row["model"], row["model_digest"], row["ollama_version"]))
-        error = row.get("error")
-        observation = None
-        if not error:
-            try:
-                observation = VARIANTS[row["variant"]][1].model_validate(row.get("observation")).model_dump()
-            except ValidationError:
-                error = "ValidationError"
+        observation, error = read_observation(row)
         captured[key] = {
             "series": series, "publisher": publisher, "case": case,
             "variant": row["variant"], "observation": observation, "error": error,
@@ -98,14 +101,44 @@ def score(manifest, report):
     }
 
 
+def score_repeats(manifest, reports):
+    scores = [score(manifest, report) for report in reports]
+    identity = {(summary["model"], summary["model_digest"], summary["ollama_version"]) for summary in scores}
+    if len(identity) != 1:
+        raise ValueError("Repeated runs must use the same model and version")
+
+    decisions = defaultdict(list)
+    upstream_models = set()
+    for report in reports:
+        for row in report:
+            key = (row["id"], row["variant"])
+            if upstream := row.get("upstream_model"):
+                upstream_models.add(upstream)
+            observation, _ = read_observation(row)
+            decisions[key].append(observation)
+    if len(upstream_models) > 1:
+        raise ValueError("The provider returned different model identifiers across repeated calls")
+
+    return {
+        "runs": scores,
+        "upstream_model": next(iter(upstream_models), None),
+        "repeat_agreement": {
+            "matched": sum(all(result == attempts[0] for result in attempts) and attempts[0] is not None
+                           for attempts in decisions.values()),
+            "complete": sum(all(result is not None for result in attempts) for attempts in decisions.values()),
+            "eligible": len(decisions),
+        },
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("report", type=Path)
+    parser.add_argument("report", type=Path, nargs="+")
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text())
-    with args.report.open() as report:
-        result = score(manifest, (json.loads(line) for line in report))
+    reports = [[json.loads(line) for line in path.read_text().splitlines()] for path in args.report]
+    result = score(manifest, reports[0]) if len(reports) == 1 else score_repeats(manifest, reports)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

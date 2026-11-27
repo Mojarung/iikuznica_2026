@@ -101,6 +101,7 @@ VARIANTS = {"baseline": (BASELINE, PhotoObservation), "surface": (SURFACE, Surfa
             "suitability_joint": (JOINT_FRAME_PROMPT, JointFrameObservation)}
 FRAME_SIZE = (888, 1149)
 MANIFEST = Path(__file__).with_name("vision_cases.json")
+DEFAULT_A6_MODEL = "gemini-3.5-flash-lite"
 
 
 def control_image(image, control):
@@ -247,7 +248,7 @@ def main():
     parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=["baseline", "surface"])
     parser.add_argument("--prepare-only", action="store_true", help="Verify images and write metadata without Ollama")
     parser.add_argument("--ollama", default="http://127.0.0.1:21438")
-    parser.add_argument("--model")
+    parser.add_argument("--model", help=f"Defaults to {DEFAULT_A6_MODEL} for A6API and qwen3.5:4b for Ollama.")
     parser.add_argument("--backend", choices=["ollama", "a6api"], default="ollama")
     parser.add_argument("--case", action="append", help="Run only the specified case ID. Repeat to select more cases.")
     args = parser.parse_args()
@@ -267,10 +268,10 @@ def main():
     model_digest = ollama_version = api_key = None
     if args.backend == "a6api":
         api_key = os.environ.get("A6API_API_KEY")
-        if not api_key or not args.model or not os.environ.get("A6API_BASE_URL"):
-            parser.error("A6API requires A6API_API_KEY, A6API_BASE_URL and --model.")
+        if not api_key or not os.environ.get("A6API_BASE_URL"):
+            parser.error("A6API requires A6API_API_KEY and A6API_BASE_URL.")
         base_url = a6_endpoint(os.environ["A6API_BASE_URL"])
-        model = args.model
+        model = args.model or DEFAULT_A6_MODEL
     else:
         base_url = args.ollama.rstrip("/")
         model = args.model or "qwen3.5:4b"

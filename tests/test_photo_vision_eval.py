@@ -9,6 +9,7 @@ from PIL import Image
 import pypdfium2 as pdfium
 import pytest
 
+from eval.photo import vision_eval
 from eval.photo.vision_eval import BASELINE, PhotoObservation, a6_endpoint, evaluate, prepare_images
 
 
@@ -45,6 +46,28 @@ def test_frame_only_fixture_cannot_return_a_visual_finding():
         joint = evaluate(client, "http://fixture.invalid", "fixture", "suitability_joint", b"fixture")
     assert isolated["observation"] == {"frame": "need_closeup"}
     assert joint["observation"] == {"frame": "need_closeup", "mark": "not_distinguishable"}
+
+
+def test_a6api_cli_uses_flash_lite_by_default(monkeypatch, tmp_path):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}")
+    report = tmp_path / "report.jsonl"
+    monkeypatch.setenv("A6API_API_KEY", "fixture-token")
+    monkeypatch.setenv("A6API_BASE_URL", "https://api.a6api.vip/v1")
+    monkeypatch.setattr("sys.argv", [
+        "vision_eval", "--backend", "a6api", "--manifest", str(manifest),
+        "--pdf-dir", str(tmp_path), "--output", str(report), "--variants", "baseline",
+    ])
+    monkeypatch.setattr(vision_eval, "prepare_images", lambda *_: [({"id": "fixture"}, "source", b"jpeg")])
+
+    def evaluate_fixture(client, base_url, model, variant, jpeg, *, a6_api_key):
+        assert (model, variant, jpeg) == ("gemini-3.5-flash-lite", "baseline", b"jpeg")
+        assert a6_api_key == "fixture-token"
+        return {"observation": {"view": "local", "part": "unknown", "trace": "unclear"}}
+
+    monkeypatch.setattr(vision_eval, "evaluate", evaluate_fixture)
+    vision_eval.main()
+    assert json.loads(report.read_text())["model"] == "gemini-3.5-flash-lite"
 
 
 
@@ -104,7 +127,7 @@ def test_a6api_vision_preserves_jpeg_schema_usage_and_provider_errors(jpeg=None)
         assert request.url == endpoint
         assert request.headers["Authorization"] == "Bearer fixture-token"
         body = json.loads(request.content)
-        assert body["model"] == "gemini-4-hydrogen"
+        assert body["model"] == "gemini-3.5-flash-lite"
         assert body["temperature"] == 0 and body["max_tokens"] == 128 and body["stream"] is False
         assert body["response_format"] == {"type": "json_object"}
         [user] = body["messages"]
@@ -118,7 +141,7 @@ def test_a6api_vision_preserves_jpeg_schema_usage_and_provider_errors(jpeg=None)
         return next(responses)
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        records = [evaluate(client, endpoint, "gemini-4-hydrogen", "baseline", jpeg, a6_api_key="fixture-token")
+        records = [evaluate(client, endpoint, "gemini-3.5-flash-lite", "baseline", jpeg, a6_api_key="fixture-token")
                    for _ in range(5)]
     valid, extra_field, fenced, truncated, unsupported = records
     assert valid["observation"] == expected
