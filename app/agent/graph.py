@@ -30,7 +30,7 @@ from app.knowledge.extract_norm import (
     extract_spring_dimensions_reply, extract_starter_specs_reply, positioned_parts_request,
 )
 from app.knowledge.procedure import procedure_reply
-from app.knowledge.retrieve import descriptive_table_answer, lexical_terms
+from app.knowledge.retrieve import descriptive_table_answer, lexical_terms, requested_manuals
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
 TICKET_REQUEST = re.compile(
@@ -174,19 +174,27 @@ class Agent:
         if decision.mode not in {"follow_up", "source"} or not 1 <= (decision.anchor or 0) <= len(topics):
             return None
         topic = topics[decision.anchor - 1]
+        manuals = requested_manuals(question)
+        evidence = topic.evidence if manuals is None else [
+            item for item in topic.evidence if item.get("manual_id") in manuals
+        ]
         if decision.mode == "source":
+            if not evidence:
+                return None
             return {"tool": "refuse", "context_question": topic.question, "reply": {
-                "kind": "evidence", "evidence": topic.evidence,
+                "kind": "evidence", "evidence": evidence,
                 "text": "В предыдущем ответе по этой теме были эти страницы.",
                 "subject": topic.subject,
             }}
         query = (decision.query or "").strip()
-        if not query or literals(query) != literals(question) or mentioned_engines(query) - {state["engine"]}:
+        if (not query or literals(query) != literals(question)
+                or mentioned_engines(query) - {state["engine"]}
+                or requested_manuals(query) != manuals):
             log.info("dialog_context_rewrite_rejected trace_id=%s", state.get("trace_id"))
             query = question
         added_terms = set(lexical_terms(query)) - set(lexical_terms(question))
         return {"tool": "search_manuals", "search_question": query, "context_question": query,
-                "context_evidence": [] if added_terms else topic.evidence}
+                "context_evidence": [] if added_terms else evidence}
 
     def choose_with_model(self, state: Turn, requested: str) -> dict:
         if not self.model_slots.acquire(blocking=False):
