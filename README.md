@@ -6,10 +6,12 @@
 
 Понадобятся Docker с Compose, шесть оригинальных PDF из поставки в `materials/` и подготовленный каталог `prepared/`. Для аудита версий сохраните `prepared/` между запусками. API, база и интерфейс публикуются на loopback. Демонстрационный профиль задаётся заголовком клиента, поэтому для внешнего доступа потребуется аутентификация.
 
-Для запуска из готовых материалов:
+Для запуска из готовых материалов сначала запустите Ollama и загрузите Qwen3.5 4B:
 
 ```powershell
-docker compose up -d --build --wait
+docker compose --profile local-model up -d --wait ollama
+docker compose exec ollama ollama pull qwen3.5:4b
+docker compose --profile local-model up -d --build --wait
 docker compose run --rm index python -m app.workers.index --enqueue
 Invoke-RestMethod http://127.0.0.1:8080/ready
 ```
@@ -29,19 +31,9 @@ docker compose run --rm --no-deps index python -m app.workers.index --prepare-ve
 
 ### Живая модель
 
-Для локального выбора инструментов на CPU можно запустить компактную Qwen3. Перед проверкой прогрейте модель:
+Qwen3.5 4B разбирает контекст диалога и формирует ответы по найденным фрагментам с проверкой цитат. Поиск использует эмбеддинги E5. Для отдельного GPU-сервера укажите в `.env` доступный из контейнера API адрес Ollama в `READER_BASE_URL` и пересоздайте API командой `docker compose up -d --wait api`. Если в существующем `.env` поля `READER_MODEL` или `DIALOG_CONTEXT_MODEL` пустые, задайте для обоих `qwen3.5:4b`.
 
-```powershell
-docker compose --profile local-model up -d ollama
-docker compose exec ollama ollama pull qwen3:0.6b
-docker compose exec ollama ollama run qwen3:0.6b "Ответь одним словом: готов"
-$env:LLM_MODEL='qwen3:0.6b'
-docker compose up -d --wait api web
-```
-
-Для другого провайдера задайте на сервере `LLM_MODEL`, `LLM_BASE_URL` и при необходимости `LLM_API_KEY`. Пустой `LLM_MODEL` включает локальные детерминированные маршруты и поиск. Переадресацию Mock ML и Mock ТОиР задают `MOCK_ML_URL` и `MOCK_TOIR_URL`. Имена и параметры остальных переменных указаны в [.env.example](.env.example).
-
-Для ответов по нескольким фрагментам можно подключить отдельную модель Ollama. Загрузите её командой `docker compose exec ollama ollama pull qwen3.5:4b`, укажите `READER_MODEL=qwen3.5:4b` и `READER_BASE_URL=http://ollama:11434` в `.env` и примените настройки командой `docker compose up -d --wait api`. Для отдельного GPU-сервера укажите адрес Ollama, доступный из контейнера API. Поиск использует прежние эмбеддинги E5. Модель получает найденные фрагменты и сверяет ответ с текстом цитат.
+Для стенда без Ollama явно оставьте пустыми `READER_MODEL`, `DIALOG_CONTEXT_MODEL` и `LLM_MODEL` в `.env`. Детерминированные маршруты и поиск по руководствам доступны в этом режиме. Для отдельного маршрутизатора инструментов доступны `LLM_MODEL`, `LLM_BASE_URL` и `LLM_API_KEY`. Переадресацию Mock ML и Mock ТОиР задают `MOCK_ML_URL` и `MOCK_TOIR_URL`. Остальные параметры приведены в [.env.example](.env.example).
 
 В закрытом фотоосмотре ЯМЗ-536 можно включить ручной режим. Для его запуска из корня проекта используйте:
 
@@ -54,8 +46,6 @@ PHOTO_CHAT_ENABLED=1 PHOTO_CHAT_MANUAL_ONLY=1 docker compose up -d --wait api we
 Фотоосмотр по умолчанию выключен. Для режима с автоматической оценкой доступны `PHOTO_CHAT_ENABLED=1`, `PHOTO_CHAT_MANUAL_ONLY=0`, `PHOTO_VISION_MODEL=qwen3.5:4b` и доступный API адрес Ollama в `PHOTO_VISION_BASE_URL`. [Протокол ручной приёмки](eval/photo/manual-acceptance.md).
 
 ## Работа с чатами
-
-Чтобы чат отвечал на приветствия и возвращался к теме руководства из переписки, задайте `DIALOG_CONTEXT_MODEL=qwen3.5:4b` в `.env` вместе с настройками Ollama и пересоздайте API.
 
 На ПК кнопка «Новый чат» и история находятся слева. На телефоне откройте «Чаты». Новый диалог сохраняет выбор машины и записи. Первый вопрос или запуск диагностики сохраняет беседу на сервере. Из истории можно вернуться к сообщениям, результату и страницам руководства. У каждой роли своя история.
 
