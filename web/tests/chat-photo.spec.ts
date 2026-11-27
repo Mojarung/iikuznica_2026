@@ -102,6 +102,8 @@ test.describe("Фотоосмотр через браузер и реальны�
     const log = page.getByRole("log");
     const confirm = page.getByRole("button", { name: "Подтвердить насос" });
     await expect(confirm).toBeVisible();
+    await expect(confirm).toHaveAccessibleDescription(/ЯМЗ-536.*O727CA198.*Добавить фото/);
+    await expect(log.getByText(/Подтверждение относится к двигателю ЯМЗ-536 машины O727CA198/)).toBeVisible();
     await expect(log.getByText("На корпусе вижу влажный след.")).toBeVisible();
     await expect(log.getByText(/Фото добавлено/)).toBeVisible();
     await expect(log.getByText(/Аудиопроверка/)).toBeVisible();
