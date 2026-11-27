@@ -184,6 +184,28 @@ def test_reader_timeout_gives_a_retryable_error(monkeypatch):
     assert result["evidence"] == []
 
 
+def test_numbered_position_cannot_use_the_lexical_shortcut(monkeypatch):
+    unrelated = {"kind": "evidence", "text": "Цитата от другого узла", "evidence": [SOURCE]}
+    monkeypatch.setattr(agent_graph, "ranked_excerpts", lambda *args: (
+        [((True, 3, True), None, unrelated)], True,
+    ))
+    monkeypatch.setattr(agent_graph, "reader_fragments", lambda engine, candidates: candidates)
+    verified_questions = []
+
+    def read_quotes(http, base_url, model, engine, question, passages, **kwargs):
+        verified_questions.append(question)
+        return None, {"elapsed_ms": 1}
+
+    monkeypatch.setattr(agent_graph, "read_quotes", read_quotes)
+    agent = Agent(Settings(reader_model="fixture"), None, None)
+    state = {"engine": "ЯМЗ-536"}
+    numbered = ["Где находится позиция 2?", "Где находится позиция два?"]
+    for question in numbered:
+        assert agent.pick_excerpt(state, question, [SOURCE]) is None
+    assert agent.pick_excerpt(state, "Где находится водяной насос?", [SOURCE]) == unrelated
+    assert verified_questions == numbered
+
+
 @pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectError, httpx.RemoteProtocolError])
 def test_unverified_passage_does_not_hide_reader_failure(monkeypatch, error):
     class Knowledge:

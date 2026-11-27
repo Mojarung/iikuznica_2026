@@ -7,9 +7,10 @@ from time import perf_counter
 
 from pydantic import BaseModel, Field
 
+from app.agent.dialog_context import NUMBER_WORDS
 from app.agent.evidence import mentioned_engines, question_parts, supports_requested_property
 from app.knowledge.catalog import MANUALS, applicable_engines
-from app.knowledge.retrieve import evidence_text, lexical_terms, phrase_score
+from app.knowledge.retrieve import evidence_text, figure_legend_matches, lexical_terms, phrase_score
 
 
 # Some PDF Symbol fonts expose plus-minus as a private-use codepoint.
@@ -29,6 +30,18 @@ class Span(BaseModel):
 
 class Selection(BaseModel):
     citations: list[Span] = Field(max_length=4)
+
+
+REFERENCE_IDENTITY = (
+    "Если вопрос ссылается на номер детали, позиции или метки, сначала установи, какой это узел в запросе. "
+    "Номер должен быть привязан к тому же рисунку или к названной детали и операции. "
+    "Указание только двигателя и числа, отсутствие чертежа или совпадение номера у другой детали "
+    "не устанавливают связь. В этом случае совпавшую строку нельзя использовать даже как цитату для ответа. "
+)
+
+
+def may_reference_position(question):
+    return any(term.isdecimal() or term in NUMBER_WORDS for term in lexical_terms(question))
 
 
 PROMPT = (
@@ -81,6 +94,8 @@ def render_selection(engine, question, fragments, selection):
             return None
         quote = "\n".join(lines[span.first - 1:span.last]).strip()
         if not quote or len(quote) > 1400 or engine not in hit["engine_scope"]:
+            return None
+        if not figure_legend_matches(question, quote, hit["text"]):
             return None
         manual = MANUALS.get(hit.get("manual_id"))
         if mentioned_engines(quote) - {engine} and (
@@ -276,7 +291,8 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
         payload["required_parts"] = parts
     implicit_parts = any(re.match(r"(?:[а-яё]+\s+ли\b|(?:уточните|укажите|назовите|добавьте)\s+"
                                   r"(?:также|ещ[её])\b)", part, re.I) for part in parts)
-    answer_prompt, review_prompt, review_requirements = ANSWER_PROMPT, REVIEW_PROMPT, {}
+    identity = " " + REFERENCE_IDENTITY if may_reference_position(question) else ""
+    answer_prompt, review_prompt, review_requirements = ANSWER_PROMPT + identity, REVIEW_PROMPT + identity, {}
     if implicit_parts:
         answer_prompt += (" Для каждого required_parts приведи краткую выдержку. Один фрагмент может "
                           "доказывать несколько ответов. Ищи отдельные пункты и определения узла.")
@@ -286,7 +302,7 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
     if not verify:
         for item, hit in zip(payload["fragments"], fragments):
             item["lines"] = dict(enumerate(item.pop("text").splitlines(), 1))
-        selection = ask(Selection, PROMPT, payload, 256)
+        selection = ask(Selection, PROMPT + identity, payload, 256)
         reply = render_selection(engine, question, fragments, selection)
         review = None
     else:
@@ -332,7 +348,7 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
             if subset:
                 lines = [{"fragment": i, "section": hit.get("section"), "lines": dict(enumerate(hit["text"].splitlines(), 1))}
                          for i, hit in enumerate(subset, 1)]
-                spans = ask(Selection, PROMPT + " Сверь точное название узла по тексту, заголовку и подписям "
+                spans = ask(Selection, PROMPT + identity + " Сверь точное название узла по тексту, заголовку и подписям "
                             "на этой странице. Для каждого запрошенного действия найди его собственное "
                             "предписание. Для одной установки нужны несколько пунктов, если вопрос охватывает "
                             "разные детали или операции. Их цитаты могут находиться на соседних страницах.",
@@ -392,6 +408,8 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
         tail = following.partition("\n")[0]
         if tail.lstrip().translate(PDF_SYMBOLS).startswith(TOLERANCE_SIGNS):
             quote += tail
+        if not figure_legend_matches(question, quote, hit["text"]):
+            return None
         manual = MANUALS.get(hit.get("manual_id"))
         if mentioned_engines(quote) - {engine} and (
             not manual or applicable_engines(manual, quote, hit["pdf_page"]) != [engine]

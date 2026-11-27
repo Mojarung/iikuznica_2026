@@ -13,6 +13,27 @@ def test_measured_difference_cannot_invert_the_manual_limit():
     assert compare_measured_difference(question.replace("3 мм", "2 мм"), quote) is None
 
 
+@pytest.mark.parametrize(("question", "accepted"), [
+    ("Где на моторе находится деталь под цифрой 2?", False),
+    ("Что на рисунке 12 обозначено цифрой 2?", False),
+    ("Что на рисунке 62 обозначено цифрой 2?", True),
+    ("Под цифрой 2 обозначен топливопровод?", True),
+])
+def test_position_in_legend_needs_the_figure_or_the_part(question, accepted):
+    engine = "ЗМЗ-40904.10"
+    quote = "2 – топливопровод;"
+    fragments = [{
+        "source_id": "fuel-rail", "engine_scope": [engine],
+        "text": f"Рис.62. Топливопровод распределительный с форсунками\n{quote}",
+    }]
+    grounded = GroundedAnswer.model_validate({
+        "answer": "Топливопровод.", "passages": [{"fragment": 1, "quote": quote}],
+    })
+    extracted = Selection.model_validate({"citations": [{"fragment": 1, "first": 2, "last": 2}]})
+    assert bool(ground_answer(engine, question, fragments, grounded)) is accepted
+    assert bool(render_selection(engine, question, fragments, extracted)) is accepted
+
+
 def test_rotation_for_next_cylinder_cannot_use_a_quote_for_the_first():
     question = "Первый цилиндр уже проверили, перешли к следующему. На какую долю оборота повернуть вал?"
     engine = "ЯМЗ-236М2"
