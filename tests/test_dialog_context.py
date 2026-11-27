@@ -316,6 +316,31 @@ def test_second_context_pass_uses_server_history_as_a_search_reference():
     assert route["context_evidence"] == [SOURCE]
 
 
+@pytest.mark.parametrize(("question", "topic_id", "expected"), [
+    ("Покажи страницу с этой оговоркой.", 1, [SOURCE]),
+    ("Покажи страницу ремонтного руководства с этой оговоркой.", 1, None),
+    ("Покажи страницу с этой оговоркой.", 2, None),
+])
+def test_second_context_pass_reopens_only_the_selected_applicable_source(question, topic_id, expected):
+    def respond(request):
+        schema = json.loads(request.content)["format"]["properties"]
+        result = {"mode": "standalone"} if "mode" in schema else {
+            "action": "open_previous_source", "topic_id": topic_id,
+        }
+        return httpx.Response(200, json={"message": {"content": json.dumps(result)}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        agent = Agent(Settings(dialog_context_model="fixture"), client, None)
+        route = agent.route_with_context({
+            "engine": "ЯМЗ-536", "question": question, "dialog_messages": HISTORY,
+        })
+    if expected is None:
+        assert route is None
+    else:
+        assert route["tool"] == "refuse"
+        assert route["reply"]["evidence"] == expected
+
+
 def test_second_context_pass_skips_an_exhausted_budget(monkeypatch):
     from app.agent.dialog_context import Decision
 
