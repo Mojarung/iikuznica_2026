@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from functools import wraps
 import json
 import hashlib
+import logging
 from pathlib import Path
 import sys
 from time import perf_counter, sleep
@@ -19,6 +20,8 @@ from langchain_core.callbacks import BaseCallbackHandler
 sys.path.insert(0, str(Path.cwd()))
 from app.config import Settings
 from app.agent import graph
+from app.agent.chat_completion import log as usage_log
+from app.knowledge.embeddings import model_path
 from app.knowledge import retrieve
 from app.main import create_app
 
@@ -33,11 +36,19 @@ QUESTIONS = {
 }
 
 
-class Meter(BaseCallbackHandler):
+class Meter(BaseCallbackHandler, logging.Handler):
     """One sequential request at a time, including TestClient background tasks."""
     def __init__(self):
+        logging.Handler.__init__(self)
         self.steps = []
         self.step = None
+
+    def emit(self, record):
+        if self.step is None or not record.msg.startswith("usage model="):
+            return
+        model, prompt, completion, total, schema, finish = record.args
+        self.step["events"].append({"name": "gigachat_usage", "model": model, "input": prompt,
+                                    "output": completion, "total": total, "schema": schema, "finish": finish})
 
     @contextmanager
     def phase(self, label):
@@ -96,15 +107,17 @@ def call(api, method, url, **kwargs):
 
 def measure(register):
     settings = Settings()
-    if settings.llm_api_key or not settings.llm_model:
-        raise ValueError("Run against the configured local Ollama demo")
+    gigachat = settings.reader_provider == "gigachat"
+    if not gigachat and (settings.llm_api_key or not settings.llm_model):
+        raise ValueError("Run against the configured GigaChat or local Ollama demo")
     if urlparse(settings.ml_url).hostname != "mock-ml" or (register and urlparse(settings.toir_url).hostname != "mock-toir"):
         raise ValueError("This workflow is for the bundled Compose mocks only")
     vehicles = json.loads(DATA.read_text(encoding="utf-8"))["vehicles"]
     latest = Counter(max(v["sessions"], key=lambda x: x["checked_at"])["status"] for v in vehicles)
     candidates = [(s, v["engine_model"]) for v in vehicles if v["engine_model"] in {"ЯМЗ-236М2", "ЯМЗ-536"}
                   for s in v["sessions"]]
-    report = {"measured_at": datetime.now(timezone.utc).isoformat(), "model": settings.llm_model,
+    report = {"measured_at": datetime.now(timezone.utc).isoformat(),
+              "model": settings.reader_model if gigachat else settings.llm_model,
               "embedding": retrieve.MODEL_REVISION, "fleet_size": len(vehicles), "latest_status": latest, "scenarios": {}}
     report["graph_sha256"] = hashlib.sha256(Path(graph.__file__).read_bytes()).hexdigest()
     app = create_app(settings)
@@ -113,13 +126,27 @@ def measure(register):
         knowledge = app.state.knowledge
         meter = Meter()
         original_vectors = retrieve.vectors
+        tokenizer = None
+        if gigachat:
+            from tokenizers import Tokenizer
+
+            tokenizer = Tokenizer.from_file(str(model_path() / "tokenizer.json"))
 
         def embed(texts, *, query):
             # The normal implementation does the work when its iterator advances.
-            yield meter.timed("query_embedding", lambda: next(original_vectors(texts, query=query)))()
+            def submit():
+                event = meter.step["events"][-1]
+                if tokenizer is not None:
+                    prefix = "query: " if query else "passage: "
+                    event["input"] = sum(len(tokenizer.encode(prefix + text).ids) for text in texts)
+                return next(original_vectors(texts, query=query))
 
-        agent.selector = MeteredModel(agent.selector, "route_model", meter)
-        agent.citation_picker = MeteredModel(agent.citation_picker, "citation_model", meter)
+            yield meter.timed("query_embedding", submit)()
+
+        if agent.selector is not None:
+            agent.selector = MeteredModel(agent.selector, "route_model", meter)
+        if agent.citation_picker is not None:
+            agent.citation_picker = MeteredModel(agent.citation_picker, "citation_model", meter)
         knowledge.search = meter.timed("search", knowledge.search)
         knowledge.page_passages = meter.timed("page_expansion", knowledge.page_passages)
         # Give this replay its own expiring keys, so previous test traffic cannot pre-fill the scenario.
@@ -139,6 +166,13 @@ def measure(register):
                                   (version["version"],)).fetchone()
         report["index"] = version | counts
         with ExitStack() as hooks:
+            if gigachat:
+                hooks.callback(usage_log.setLevel, usage_log.level)
+                usage_log.setLevel(logging.INFO)
+                usage_log.addHandler(meter)
+                hooks.callback(usage_log.removeHandler, meter)
+                hooks.enter_context(patch.object(agent.text_http, "complete",
+                                                 meter.timed("gigachat_call", agent.text_http.complete)))
             hooks.enter_context(patch.object(retrieve, "vectors", embed))
             for fn in ("make_verdict", "make_reply", "combine_answers", "extract_norm_reply", "procedure_reply",
                        "ranked_excerpts", "cited_excerpt"):
@@ -146,7 +180,8 @@ def measure(register):
             for status, questions in QUESTIONS.items():
                 options = [(s, engine) for s, engine in candidates if s["status"] == status and
                            (status != "anomaly" or (s["anomaly_type"] == "F01" and
-                            (not register or s["session_id"] not in existing)))]
+                            (not register or (s["session_id"] not in existing
+                             and s["signal_quality"] != "bad" and (s.get("confidence") or 0) >= 0.5))))]
                 if not options:
                     raise ValueError(f"No eligible unused {status} training session; use a fresh demo stand")
                 sample, engine = options[0]
@@ -169,7 +204,10 @@ def measure(register):
                         dialog = call(api, "POST", url + "/ticket", json={"version": dialog["version"]})
                     if register:
                         with meter.phase("confirm_to_receipt") as step:
-                            ticket = call(api, "POST", url + "/ticket/confirm", json={"version": dialog["ticket"]["version"]})
+                            ticket = call(api, "POST", url + "/ticket/confirm", json={
+                                "version": dialog["ticket"]["version"], "dialog_version": dialog["version"],
+                                "warning_acknowledged": dialog["diagnosis"]["signal_quality"] == "warning",
+                            })
                             deadline = perf_counter() + 25
                             while ticket["state"] in {"queued", "sending"} and perf_counter() < deadline:
                                 sleep(.1)

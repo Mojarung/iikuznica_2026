@@ -28,10 +28,10 @@ def _public(row: dict) -> dict:
     )} | {"id": str(row["id"]), "references": row["references_data"]}
 
 
-def get(connection: Connection, fleet_id: str, vehicle_id: str, session_id: str) -> dict | None:
+def get(connection: Connection, fleet_id: str, vehicle_id: str, session_id: str, *, locked=False) -> dict | None:
+    query = "SELECT * FROM tickets WHERE fleet_id = %s AND vehicle_id = %s AND session_id = %s"
     row = connection.execute(
-        "SELECT * FROM tickets WHERE fleet_id = %s AND vehicle_id = %s AND session_id = %s",
-        (fleet_id, vehicle_id, session_id),
+        query + (" FOR UPDATE" if locked else ""), (fleet_id, vehicle_id, session_id),
     ).fetchone()
     return _public(row) if row else None
 
@@ -81,7 +81,7 @@ def _lock(connection, fleet_id, vehicle_id, session_id, version=None):
 def prepare(
     connection: Connection, fleet_id: str, vehicle_id: str, session_id: str, anomaly_type: str,
     evidence: Iterable[dict], *, conclusion: str | None = None, operations: Iterable[str] = (),
-    urgency: str = "medium",
+    urgency: str = "medium", replace_conclusion: str | None = None,
 ) -> dict:
     if not anomaly_type or re.fullmatch(r"F(0[1-9]|1[0-4])", anomaly_type) is None:
         raise TicketError(422, "Для черновика нужна аномалия выбранной проверки.")
@@ -112,15 +112,17 @@ def prepare(
                     (anomaly_type, *fields, Jsonb(references), proposed_operations, row["id"]),
                 ).fetchone()
             elif (references and row["state"] == "draft" and row["anomaly_type"] == anomaly_type
-                  and (row["verified_operations"] != proposed_operations.obj or row["references_data"] != references)):
+                  and (row["verified_operations"] != proposed_operations.obj or row["references_data"] != references
+                       or row["conclusion"] == replace_conclusion)):
                 updated_operations = proposed_operations
                 if row["operations"] and set(row["operations"]).issubset(proposed_operations.obj):
                     updated_operations = Jsonb(row["operations"])
                 row = connection.execute(
                     """UPDATE tickets SET references_data = %s, verified_operations = %s,
-                           version = version + 1, updated_at = now(), operations = %s
+                           version = version + 1, updated_at = now(), operations = %s,
+                           conclusion = CASE WHEN conclusion = %s THEN %s ELSE conclusion END
                        WHERE id = %s RETURNING *""",
-                    (Jsonb(references), proposed_operations, updated_operations, row["id"]),
+                    (Jsonb(references), proposed_operations, updated_operations, replace_conclusion, conclusion, row["id"]),
                 ).fetchone()
     return _public(row)
 

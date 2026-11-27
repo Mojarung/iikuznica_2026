@@ -540,6 +540,16 @@ def test_structured_norm_requires_its_verified_conditions(question, answered):
         assert reply["evidence"][0]["source_id"] == "rated-pressure"
 
 
+def test_yamz_236_manual_discrepancy_has_engine_and_question_scope():
+    from app.agent.yamz_236 import comparison_topic
+
+    oil = "Почему давление масла в РЭ 400–700, а в РК 400–730 кПа?"
+    assert comparison_topic("ЯМЗ-236М2", oil) == "oil_pressure"
+    assert comparison_topic("ЯМЗ-536", oil) is None
+    assert comparison_topic("ЯМЗ-236М2", "Почему упало давление масла?") is None
+    assert comparison_topic("ЯМЗ-236М2", "Чем различается затяжка крышек коренных подшипников?") == "main_bearing_torque"
+
+
 def test_only_own_dialog_can_supply_subject_for_a_temperature_follow_up(pg):
     from pathlib import Path
 

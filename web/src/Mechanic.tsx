@@ -509,6 +509,12 @@ export function Mechanic({ profile, vehicles, selection }: {
               </small> : message.photo_finding && message.photo_finding !== "unclear" &&
                 <small>{inspectionFindings[message.photo_finding]}</small>}
               <p>{message.text}</p>
+              {message.injection_timing_prompt && dialog.injection_timing_inspection === "pending" &&
+                <div className="chat-photo-actions">
+                  {["Метки совпали", "Метки не совпали"].map(result =>
+                    <button key={result} type="button" disabled={locked || dialog.pending}
+                      onClick={() => void act("messages", result)}>{result}</button>)}
+                </div>}
               {canAttach && message.role === "assistant" && message.photo_stage === "confirm_candidate" &&
                 (message.photo_id !== lastPhoto ? <small>Осмотр продолжен по новому фото</small> :
                   !photoDecision && <div className="chat-photo-actions">
@@ -540,6 +546,7 @@ export function Mechanic({ profile, vehicles, selection }: {
               (restoring ? "Восстанавливаю диалог" : outgoing || dialog?.pending ? "Ищу в руководствах" : "Выполняю запрос")}/>}
           {error && <p className="garage-error" role="alert">{error}</p>}
           {dialog?.diagnosis?.status === "anomaly" && !unusableDiagnosis(dialog.diagnosis) && !dialog.ticket &&
+            !dialog.injection_timing_inspection &&
             <button className="garage-ticket-action" disabled={locked || dialog.pending} onClick={() => void act("ticket")}>Создать заявку</button>}
         </div>
         </div>
@@ -656,9 +663,11 @@ export function Mechanic({ profile, vehicles, selection }: {
       </section>
       </div>
       {dialog?.ticket && !(dialog.diagnosis && unusableDiagnosis(dialog.diagnosis))
+        && !(dialog.injection_timing_inspection === "match" && dialog.ticket.state === "canceled")
         && <TicketPreview key={`${dialog.ticket.id}:${dialog.ticket.version}`} profile={profile}
         dialogId={dialog.dialog_id} dialogVersion={dialog.version} warning={dialog.diagnosis?.signal_quality === "warning"}
         confirmationDisabled={locked || Boolean(dialog.pending) || dialog.diagnosis?.status !== "anomaly"
+          || Boolean(dialog.injection_timing_inspection && dialog.injection_timing_inspection !== "mismatch")
           || Boolean(unusableDiagnosis(dialog.diagnosis))}
         ticket={dialog.ticket} evidence={evidence} openSource={openSource} onRefresh={() => void act("ticket")}
         onChange={(ticket) => setDialog((current) => current?.dialog_id === dialog.dialog_id ? { ...current, ticket } : current)}/>}

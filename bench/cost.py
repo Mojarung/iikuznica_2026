@@ -44,7 +44,9 @@ def calculate(sample, hourly, tickets, repeat_share):
         cycle[str(questions)] = {"case_without_ticket_or_repeat": per_case, "seconds": weighted,
                                  "allocated_rub": allocated(weighted),
                                  "average_month_rub": allocated(weighted) * 365 / 14 / 12}
-    index_seconds = sample["index"]["seconds"]
+    preparation = sample.get("index_preparation", {})
+    index_seconds = (sample["index"]["seconds"] + preparation.get("pdf_extract_seconds", 0)
+                     + preparation.get("vector_prepare_seconds", 0))
     return {"hourly_rub": hourly, "fleet_size": sample["fleet_size"], "mix": mix, "days_per_cycle": 14,
             "tickets_per_cycle": tickets, "repeat_share": repeat_share,
             "one_ticket_s": ticket_seconds if "confirm_to_receipt" in anomaly else None,

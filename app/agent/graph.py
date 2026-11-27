@@ -27,6 +27,7 @@ from app.agent.refusal_reason import (
     disabled_duration_requirement, explain_missing_evidence, hot_adjustment_refusal, missing_manual_requirement, refusal_reason,
 )
 from app.agent.tools import TOOLS, RouteChoice
+from app.agent.yamz_236 import comparison_reply, comparison_topic, timing_case, timing_instruction
 from app.integrations.ml import diagnose
 from app.integrations.observation import UNKNOWN_DESCRIPTION, public_observation
 from app.knowledge.catalog import MANUALS, catalogue_scope_question, covers_reviewed_compound
@@ -185,6 +186,8 @@ class Agent:
             limitation = refusal_reason(previous)
         if limitation:
             return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [], "text": limitation}}
+        if comparison_topic(state["engine"], question):
+            return {"tool": "search_manuals", "search_question": question}
         if state.get("manual_lookup_only"):
             return {"tool": "search_manuals", "search_question": question}
         if TEMPERATURE_FOLLOW_UP.fullmatch(question):
@@ -452,6 +455,12 @@ class Agent:
             return {"reply": {"kind": "evidence", "text": requirement, "evidence": []}}
         start = perf_counter()
         try:
+            if automatic and diagnosis.get("anomaly_type") == "F08" and timing_case(state):
+                if instruction := timing_instruction(self.knowledge, state["fleet_id"]):
+                    return {"reply": instruction}
+            if not automatic and (topic := comparison_topic(state["engine"], search_question)):
+                return {"reply": comparison_reply(self.knowledge, state["fleet_id"], state["engine"],
+                                                  search_question, topic)}
             scope = {"manual_ids": state["context_manual_ids"]} if "context_manual_ids" in state else {}
             candidates = self.knowledge.search(state["fleet_id"], state["engine"], search_question, **scope)
         except Exception as exc:

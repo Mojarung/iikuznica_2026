@@ -1,0 +1,824 @@
+{
+  "measured_at": "2026-11-27T20:04:08.666055+00:00",
+  "model": "GigaChat-3-Ultra",
+  "embedding": "761b726dd34fb83930e26aab4e9ac3899aa1fa78",
+  "fleet_size": 50,
+  "latest_status": {
+    "check_failed": 2,
+    "normal": 25,
+    "anomaly": 23
+  },
+  "scenarios": {
+    "normal": [
+      {
+        "step": "open",
+        "events": [],
+        "seconds": 0.022503
+      },
+      {
+        "step": "diagnose_and_automatic",
+        "events": [
+          {
+            "name": "mock_diagnosis",
+            "seconds": 0.003062
+          },
+          {
+            "name": "answer_code",
+            "seconds": 6e-06
+          }
+        ],
+        "seconds": 0.025633
+      },
+      {
+        "step": "q1",
+        "events": [
+          {
+            "name": "gigachat_call",
+            "seconds": 0.677948
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 16,
+            "output": 12,
+            "total": 28,
+            "schema": "ConversationDecision",
+            "finish": "stop"
+          },
+          {
+            "name": "search",
+            "seconds": 1.66535
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.002312
+          },
+          {
+            "name": "query_embedding",
+            "input": 20,
+            "seconds": 1.575197
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3.1e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2e-06
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "disabled",
+        "references": 3,
+        "seconds": 2.392749
+      },
+      {
+        "step": "q2",
+        "events": [],
+        "kind": "history",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.014494
+      },
+      {
+        "step": "q3",
+        "events": [
+          {
+            "name": "gigachat_call",
+            "seconds": 0.451355
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 143,
+            "output": 12,
+            "total": 155,
+            "schema": "ConversationDecision",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.589348
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 321,
+            "output": 29,
+            "total": 350,
+            "schema": "Decision",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 1.036666
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 301,
+            "output": 24,
+            "total": 325,
+            "schema": "ReferenceChoice",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.523011
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 251,
+            "output": 14,
+            "total": 265,
+            "schema": "ReferenceNeed",
+            "finish": "stop"
+          },
+          {
+            "name": "search",
+            "seconds": 0.080133
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000332
+          },
+          {
+            "name": "query_embedding",
+            "input": 14,
+            "seconds": 0.004919
+          },
+          {
+            "name": "answer_code",
+            "seconds": 1.9e-05
+          },
+          {
+            "name": "page_expansion",
+            "seconds": 0.015702
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3e-06
+          },
+          {
+            "name": "answer_code",
+            "seconds": 4.1e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.001752
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.210335
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 1.453704
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 3709,
+            "output": 112,
+            "total": 3821,
+            "schema": "GroundedAnswer",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.483867
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 998,
+            "output": 14,
+            "total": 1012,
+            "schema": "Review",
+            "finish": "stop"
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "disabled",
+        "references": 1,
+        "seconds": 4.904892
+      },
+      {
+        "step": "repeat_q1",
+        "events": [
+          {
+            "name": "gigachat_call",
+            "seconds": 0.448505
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 16,
+            "output": 12,
+            "total": 28,
+            "schema": "ConversationDecision",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.4696
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 355,
+            "output": 13,
+            "total": 368,
+            "schema": "Decision",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.529326
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 68,
+            "output": 24,
+            "total": 92,
+            "schema": "ReferenceChoice",
+            "finish": "stop"
+          },
+          {
+            "name": "search",
+            "seconds": 0.012554
+          },
+          {
+            "name": "cache",
+            "hit": true,
+            "seconds": 0.000365
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.8e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2e-06
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "disabled",
+        "references": 3,
+        "seconds": 1.491202
+      }
+    ],
+    "anomaly": [
+      {
+        "step": "open",
+        "events": [],
+        "seconds": 0.007795
+      },
+      {
+        "step": "diagnose_and_automatic",
+        "events": [
+          {
+            "name": "mock_diagnosis",
+            "seconds": 0.002883
+          },
+          {
+            "name": "answer_code",
+            "seconds": 8e-06
+          },
+          {
+            "name": "search",
+            "seconds": 0.042297
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000299
+          },
+          {
+            "name": "query_embedding",
+            "input": 19,
+            "seconds": 0.007375
+          },
+          {
+            "name": "answer_code",
+            "seconds": 4.6e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2e-06
+          }
+        ],
+        "seconds": 0.081531
+      },
+      {
+        "step": "q1",
+        "events": [
+          {
+            "name": "gigachat_call",
+            "seconds": 0.476437
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 16,
+            "output": 12,
+            "total": 28,
+            "schema": "ConversationDecision",
+            "finish": "stop"
+          },
+          {
+            "name": "search",
+            "seconds": 0.012426
+          },
+          {
+            "name": "cache",
+            "hit": true,
+            "seconds": 0.000298
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.6e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2e-06
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "disabled",
+        "references": 3,
+        "seconds": 0.518158
+      },
+      {
+        "step": "q2",
+        "events": [],
+        "kind": "evidence",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.030272
+      },
+      {
+        "step": "q3",
+        "events": [
+          {
+            "name": "gigachat_call",
+            "seconds": 0.445353
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 15,
+            "output": 12,
+            "total": 27,
+            "schema": "ConversationDecision",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.592722
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 321,
+            "output": 31,
+            "total": 352,
+            "schema": "Decision",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.726158
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 45,
+            "output": 24,
+            "total": 69,
+            "schema": "ReferenceChoice",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.584379
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 251,
+            "output": 14,
+            "total": 265,
+            "schema": "ReferenceNeed",
+            "finish": "stop"
+          },
+          {
+            "name": "search",
+            "seconds": 0.052729
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000279
+          },
+          {
+            "name": "query_embedding",
+            "input": 18,
+            "seconds": 0.005075
+          },
+          {
+            "name": "answer_code",
+            "seconds": 1.7e-05
+          },
+          {
+            "name": "page_expansion",
+            "seconds": 0.01697
+          },
+          {
+            "name": "search",
+            "seconds": 0.02906
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000252
+          },
+          {
+            "name": "query_embedding",
+            "input": 12,
+            "seconds": 0.003778
+          },
+          {
+            "name": "answer_code",
+            "seconds": 1.9e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.8e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 4e-06
+          },
+          {
+            "name": "search",
+            "seconds": 0.053615
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000222
+          },
+          {
+            "name": "query_embedding",
+            "input": 9,
+            "seconds": 0.004097
+          },
+          {
+            "name": "answer_code",
+            "seconds": 1.7e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.3e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.001778
+          },
+          {
+            "name": "answer_code",
+            "seconds": 4e-06
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3.2e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.001214
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.166052
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 2.113815
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 3497,
+            "output": 245,
+            "total": 3742,
+            "schema": "GroundedAnswer",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.579411
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 1677,
+            "output": 16,
+            "total": 1693,
+            "schema": "Review",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 1.160723
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 2797,
+            "output": 121,
+            "total": 2918,
+            "schema": "Selection",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.601943
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 1951,
+            "output": 16,
+            "total": 1967,
+            "schema": "Review",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 1.663482
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 347,
+            "output": 45,
+            "total": 392,
+            "schema": "EvidenceRequest",
+            "finish": "stop"
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "disabled",
+        "references": 0,
+        "seconds": 8.850288
+      },
+      {
+        "step": "repeat_q1",
+        "events": [
+          {
+            "name": "gigachat_call",
+            "seconds": 0.422384
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 16,
+            "output": 12,
+            "total": 28,
+            "schema": "ConversationDecision",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.80719
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 130,
+            "output": 41,
+            "total": 171,
+            "schema": "Decision",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.667651
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 46,
+            "output": 24,
+            "total": 70,
+            "schema": "ReferenceChoice",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.48356
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 60,
+            "output": 15,
+            "total": 75,
+            "schema": "ReferenceNeed",
+            "finish": "stop"
+          },
+          {
+            "name": "search",
+            "seconds": 0.013313
+          },
+          {
+            "name": "cache",
+            "hit": true,
+            "seconds": 0.000387
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2.6e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 2e-06
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "disabled",
+        "references": 3,
+        "seconds": 2.424816
+      },
+      {
+        "step": "draft",
+        "events": [],
+        "seconds": 0.044562
+      },
+      {
+        "step": "confirm_to_receipt",
+        "events": [],
+        "registered": true,
+        "seconds": 0.556717
+      }
+    ],
+    "check_failed": [
+      {
+        "step": "open",
+        "events": [],
+        "seconds": 0.008196
+      },
+      {
+        "step": "diagnose_and_automatic",
+        "events": [
+          {
+            "name": "mock_diagnosis",
+            "seconds": 0.003817
+          },
+          {
+            "name": "answer_code",
+            "seconds": 6e-06
+          }
+        ],
+        "seconds": 0.023037
+      },
+      {
+        "step": "q1",
+        "events": [],
+        "kind": "history",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.013402
+      },
+      {
+        "step": "q2",
+        "events": [],
+        "kind": "evidence",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.02789
+      },
+      {
+        "step": "q3",
+        "events": [
+          {
+            "name": "gigachat_call",
+            "seconds": 0.41422
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 78,
+            "output": 12,
+            "total": 90,
+            "schema": "ConversationDecision",
+            "finish": "stop"
+          },
+          {
+            "name": "search",
+            "seconds": 0.075461
+          },
+          {
+            "name": "cache",
+            "hit": false,
+            "seconds": 0.000293
+          },
+          {
+            "name": "query_embedding",
+            "input": 15,
+            "seconds": 0.004819
+          },
+          {
+            "name": "answer_code",
+            "seconds": 1.8e-05
+          },
+          {
+            "name": "page_expansion",
+            "seconds": 0.017423
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3e-06
+          },
+          {
+            "name": "answer_code",
+            "seconds": 3.7e-05
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.028947
+          },
+          {
+            "name": "answer_code",
+            "seconds": 0.420552
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 1.864062
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 2761,
+            "output": 188,
+            "total": 2949,
+            "schema": "GroundedAnswer",
+            "finish": "stop"
+          },
+          {
+            "name": "gigachat_call",
+            "seconds": 0.445541
+          },
+          {
+            "name": "gigachat_usage",
+            "model": "GigaChat-3-Ultra",
+            "input": 366,
+            "output": 14,
+            "total": 380,
+            "schema": "Review",
+            "finish": "stop"
+          }
+        ],
+        "kind": "evidence",
+        "model_status": "disabled",
+        "references": 1,
+        "seconds": 3.324609
+      },
+      {
+        "step": "repeat_q1",
+        "events": [],
+        "kind": "history",
+        "model_status": null,
+        "references": 0,
+        "seconds": 0.016049
+      }
+    ]
+  },
+  "graph_sha256": "8a9fe7eb0a33104011d7b111ed0c896bb25738bf94279fc271e3b20b0531b703",
+  "index": {
+    "version": "a355ccd33788d095338569b9",
+    "seconds": 10.497456,
+    "pages": 1743,
+    "manuals": 6,
+    "fragments": 3063
+  },
+  "sample_engines": {
+    "normal": "ЯМЗ-236М2",
+    "anomaly": "ЯМЗ-236М2",
+    "check_failed": "ЯМЗ-236М2"
+  },
+  "ticket_measured_at": "2026-11-27T19:56:13.132111+00:00",
+  "ticket_sample_engine": "ЯМЗ-536",
+  "index_preparation": {
+    "version": "a355ccd33788d095338569b9",
+    "pages": 1743,
+    "fragments": 3063,
+    "pdf_extract_seconds": 65.814079,
+    "vector_prepare_seconds": 270.755488
+  }
+}

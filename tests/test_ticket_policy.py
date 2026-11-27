@@ -58,6 +58,54 @@ def test_warning_needs_explicit_acknowledgement_of_current_dialog(ticket_dialog,
         assert conn.execute("SELECT count(*) AS count FROM ticket_outbox").fetchone()["count"] == 1
 
 
+def test_injection_timing_inspection_records_both_outcomes_and_prepares_one_draft(pg, monkeypatch):
+    from app.api import sessions
+    from app.fleet.seed import read_fleet, seed_fleet
+    from app.main import create_app
+
+    operation = "Совместить метку Е на муфте с меткой Д на указателе начала подачи топлива."
+    source = SOURCE | {"manual_id": "yamz-236-rk", "manual": "236.01.01 РК", "pdf_page": 257,
+                       "source_id": "timing-257", "text": operation, "quote": operation}
+    monkeypatch.setattr(sessions, "timing_source", lambda knowledge, fleet_id: source)
+    with pg.connection() as conn:
+        seed_fleet(conn, "demo", read_fleet(Path("vendor/neurodvs/data/vehicles.json")))
+    with TestClient(create_app(pool=pg, knowledge=object())) as client:
+        d = client.post("/api/dialogs", json={"vehicle_id": "M333YK47", "session_id": "S-0005"}).json()
+        url = f"/api/dialogs/{d['dialog_id']}"
+        with pg.connection() as conn:
+            conn.execute("UPDATE dialogs SET diagnosis = %s WHERE dialog_id = %s", (
+                Jsonb(DIAGNOSIS | {"anomaly_type": "F08", "signal_quality": "good"}), d["dialog_id"],
+            ))
+        assert client.post(url + "/ticket", json={"version": d["version"]}).status_code == 422
+
+        def say(question):
+            response = client.post(url + "/messages", json={"version": d["version"], "question": question})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        d = say("Метки совпали")
+        assert d["injection_timing_inspection"] == "match"
+        assert d["diagnosis"]["status"] == "anomaly" and d["ticket"] is None
+        d = say("Проверил метки, они не совпали. Подготовь заявку на регулировку.")
+        ticket = d["ticket"]
+        assert d["injection_timing_inspection"] == "mismatch" and ticket["state"] == "draft"
+        assert "несовпадение" in ticket["conclusion"] and "5.12.1" in ticket["conclusion"]
+        assert ticket["operations"] == [operation] and ticket["references"][0]["pdf_page"] == 257
+        assert client.get(url).json()["injection_timing_inspection"] == "mismatch"
+        d = say("Метки не совпадают")
+        assert d["ticket"]["id"] == ticket["id"] and d["ticket"]["version"] == ticket["version"]
+        with pg.connection() as conn:
+            assert conn.execute("SELECT count(*) AS count FROM ticket_outbox").fetchone()["count"] == 0
+
+        d = say("Метки совпали")
+        assert d["ticket"]["state"] == "canceled"
+        assert d["diagnosis"]["status"] == "anomaly"
+        assert client.post(url + "/ticket/confirm", json={"version": ticket["version"]}).status_code == 422
+        d = say("Результат осмотра: метки не совпали")
+        confirmed = client.post(url + "/ticket/confirm", json={"version": d["ticket"]["version"]})
+        assert confirmed.status_code == 200 and confirmed.json()["state"] == "queued"
+
+
 @pytest.mark.parametrize("change", [{"confidence": 0.49}, {"signal_quality": "bad", "status": "check_failed"}])
 def test_unusable_result_cannot_create_or_confirm_a_ticket(ticket_dialog, pg, change):
     client, url, set_diagnosis = ticket_dialog

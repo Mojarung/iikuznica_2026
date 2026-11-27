@@ -94,11 +94,13 @@ export interface Dialog {
     role: "user" | "assistant"; text: string; evidence?: Evidence[]; kind?: string;
     photo_id?: string; inspection_photo_id?: string; photo_stage?: string; photo_result_id?: string;
     photo_finding?: InspectionFinding; photo_added_at?: string; photo_audio_checked_at?: string;
+    injection_timing_prompt?: boolean;
   }[];
   diagnosis: Diagnosis | null;
   ticket: Ticket | null;
   pending?: boolean;
   photo_pending?: true;
+  injection_timing_inspection?: "pending" | "match" | "mismatch";
   photo_inspection?: {
     latest_photo_id: string;
     confirmed_step: { photo_id: string; part: "water_pump"; step: string; source_id: string; pdf_page: number } | null;

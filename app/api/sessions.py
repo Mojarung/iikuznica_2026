@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from app.agent.chat_completion import request_structured
 from app.agent.evidence import mentioned_engines, question_parts, unusable_diagnosis_reason
 from app.agent.photo_inspection import ENGINE as PHOTO_ENGINE, inspection_context
+from app.agent.yamz_236 import latest_marks_result, marks_result, timing_case, timing_source
 from app.api.dependencies import Profile, database, profile
 from app.integrations.ml import DiagnosisError, diagnosis_conflict
 from app.integrations.observation import public_history, public_observation
@@ -67,6 +68,8 @@ def dialog_response(conn, row: dict):
         response["photo_pending"] = True
     if row.get("engine") == PHOTO_ENGINE and (inspection := inspection_context(row["messages"])):
         response["photo_inspection"] = inspection
+    if timing_case(row):
+        response["injection_timing_inspection"] = latest_marks_result(row["messages"]) or "pending"
     return response
 
 
@@ -202,6 +205,8 @@ def require_ticket_diagnosis(row):
         raise HTTPException(422, reason)
     if diagnosis.get("status") != "anomaly":
         raise HTTPException(422, "Для черновика нужна аномалия в результате текущей проверки.")
+    if timing_case(row) and (diagnosis["anomaly_type"] != "F08" or latest_marks_result(row["messages"]) != "mismatch"):
+        raise HTTPException(422, "Для заявки на регулировку зафиксируйте несовпадение меток при осмотре.")
     return diagnosis
 
 
@@ -228,13 +233,61 @@ def ticket_evidence(row, anomaly_type):
 def prepare_draft(conn, row):
     diagnosis = require_ticket_diagnosis(row)
     evidence = ticket_evidence(row, diagnosis["anomaly_type"])
+    conclusion = f"Инженерная гипотеза по записи — {diagnosis['anomaly_title']}. Нужна очная дефектовка."
+    replace_conclusion = None
+    if timing_case(row):
+        replace_conclusion = conclusion
+        conclusion = ("Механик при осмотре зафиксировал несовпадение меток Е и Д. "
+                      "Требуется регулировка угла опережения впрыскивания по § 5.12.1 РК.")
     return service.prepare(
         conn, row["fleet_id"], row["vehicle_id"], row["session_id"], diagnosis["anomaly_type"],
         list(evidence.values()),
-        conclusion=f"Инженерная гипотеза по записи — {diagnosis['anomaly_title']}. Нужна очная дефектовка.",
+        conclusion=conclusion, replace_conclusion=replace_conclusion,
         operations=[item["operation"] for item in evidence.values()],
         urgency=service.suggest_urgency(diagnosis["anomaly_type"], diagnosis.get("anomaly_score")),
     )
+
+
+def record_timing_inspection(app, row, question, finding):
+    diagnosis = row["diagnosis"] or {}
+    if (diagnosis.get("status") != "anomaly" or diagnosis.get("anomaly_type") != "F08"
+            or unusable_diagnosis_reason(diagnosis, row["engine"], row["fuel"])):
+        raise HTTPException(422, "Сначала получите пригодный результат проверки топливоподачи для этой записи.")
+
+    evidence = []
+    if finding == "mismatch":
+        try:
+            if source := timing_source(app.state.knowledge, row["fleet_id"]):
+                evidence.append(source | {"fault_code": "F08"})
+        except Exception as exc:
+            log.warning("injection_timing_source_unavailable error=%s", type(exc).__name__)
+    user_message = {"role": "user", "text": question, "injection_timing_result": finding}
+    text = ("Метки совпали. Результат осмотра сохранён. Проверка топливоподачи остаётся открытой. "
+            "Продолжите очную дефектовку топливной аппаратуры, чтобы выяснить причину стука.")
+    if finding == "mismatch":
+        text = ("Метки не совпали. Результат осмотра сохранён. Черновик заявки на регулировку готов. "
+                "Проверьте его и подтвердите отправку отдельно.")
+        if not evidence:
+            text = ("Метки не совпали. Результат осмотра сохранён. Страница РК временно недоступна. "
+                    "Повторите отметку после восстановления доступа к руководству, чтобы подготовить заявку.")
+    assistant = assistant_message({"kind": "inspection", "subject": "injection_timing", "text": text,
+                                   "evidence": evidence})
+    with app.state.pool.connection() as conn, conn.transaction():
+        messages = [user_message, assistant]
+        if finding == "mismatch" and evidence:
+            ticket = prepare_draft(conn, row | {"messages": row["messages"] + messages})
+            if ticket["state"] != "draft":
+                assistant["text"] = ("Метки не совпали. Результат осмотра сохранён. "
+                                     "По этой проверке уже есть подтверждённая заявка.")
+        if finding == "match":
+            ticket = service.get(conn, row["fleet_id"], row["vehicle_id"], row["session_id"], locked=True)
+            if ticket and ticket["state"] == "draft":
+                service.cancel(conn, row["fleet_id"], row["vehicle_id"], row["session_id"], ticket["version"])
+                assistant["text"] += " Черновик на регулировку отменён."
+            elif ticket and ticket["state"] != "canceled":
+                assistant["text"] += " Передайте поправку ответственному за уже подтверждённую заявку."
+        updated = save_turn(conn, row, messages, row["diagnosis"])
+        return dialog_response(conn, row | updated)
 
 
 COMPARE = re.compile(
@@ -462,6 +515,8 @@ def run_turn(
         raise HTTPException(422, "Кнопка диагностики принимает версию диалога.")
     row = begin_turn(app.state.pool, user, dialog_id, body.version)
     try:
+        if is_question and timing_case(row) and (finding := marks_result(body.question)):
+            return record_timing_inspection(app, row, body.question, finding)
         messages = [{"role": "user", "text": body.question}] if is_question else []
         history = None
         manual_part = None
