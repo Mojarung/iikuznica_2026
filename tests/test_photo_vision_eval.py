@@ -1,8 +1,14 @@
+from contextlib import closing
+from hashlib import sha256
+from io import BytesIO
 import json
 
 import httpx
+from PIL import Image
+import pypdfium2 as pdfium
+import pytest
 
-from eval.photo.vision_eval import evaluate
+from eval.photo.vision_eval import evaluate, prepare_images
 
 
 def test_visual_cue_fixture_limits_output_to_visible_labels():
@@ -38,3 +44,33 @@ def test_frame_only_fixture_cannot_return_a_visual_finding():
         joint = evaluate(client, "http://fixture.invalid", "fixture", "suitability_joint", b"fixture")
     assert isolated["observation"] == {"frame": "need_closeup"}
     assert joint["observation"] == {"frame": "need_closeup", "mark": "not_distinguishable"}
+
+
+
+def test_prepare_can_crop_a_selected_embedded_photo(tmp_path):
+    path = tmp_path / "fixture.pdf"
+    with pdfium.PdfDocument.new() as document:
+        with closing(document.new_page(90, 60)) as page:
+            for offset, color in [(0, (240, 20, 30)), (45, (15, 90, 200))]:
+                data = BytesIO()
+                Image.new("RGB", (40, 30), color).save(data, "JPEG")
+                data.seek(0)
+                image = pdfium.PdfImage.new(document)
+                image.load_jpeg(data)
+                image.set_matrix(pdfium.PdfMatrix().scale(40, 30).translate(offset, 0))
+                page.insert_obj(image)
+            page.gen_content()
+            document.save(path)
+
+    entry = {
+        "url": "https://fixture.invalid/photo#page=1", "page": 1, "embedded_image": 1,
+        "sha256": sha256(path.read_bytes()).hexdigest(),
+        "cases": [{"id": "crop", "crop": [5, 5, 25, 15], "jpeg_size": [20, 10]}],
+    }
+    [(_, source, encoded)] = prepare_images({"fixture": entry}, tmp_path)
+    assert source == entry["url"]
+    with Image.open(BytesIO(encoded)) as crop:
+        red, _, blue = crop.getpixel((0, 0))
+        assert blue > 180 and red < 30
+    with pytest.raises(ValueError, match="Invalid embedded image index"):
+        list(prepare_images({"fixture": entry | {"embedded_image": 2}}, tmp_path))

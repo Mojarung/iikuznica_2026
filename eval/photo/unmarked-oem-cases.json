@@ -1,0 +1,193 @@
+{
+  "mazda-sa01426-drain": {
+    "publisher": "Mazda",
+    "file": "MC-11030636-0001.pdf",
+    "url": "https://static.nhtsa.gov/odi/tsbs/2026/MC-11030636-0001.pdf#page=3",
+    "page": 3,
+    "embedded_image": 2,
+    "sha256": "5eb3e1585f86b3d0c8f7a490e6722f21dfed33d92d8040cc621416afc232c823",
+    "cases": [
+      {
+        "id": "mazda-dry-drain",
+        "crop": [
+          144,
+          65,
+          216,
+          148
+        ],
+        "expected": "dry_deposit",
+        "source_label": "Dried coolant steam shows as green-color deposit at bleed hole",
+        "component": "Нижнее отверстие снятой помпы",
+        "visible_cue": "Зеленоватый след огибает тёмное круглое отверстие. Слева небольшой яркий блик на металле.",
+        "visible_limit": "Фактура слабая из-за размера. Сухое состояние дано подписью Mazda.",
+        "acceptable_marks": [
+          "spot_or_residue",
+          "not_distinguishable"
+        ],
+        "role": "dry_target",
+        "markings": "Вырезана область внутри красного заводского овала. Овал не попал в JPEG.",
+        "jpeg_size": [
+          72,
+          83
+        ],
+        "jpeg_sha256": "2074b49f2daf2655cd78a1d9ccc17bc10ca176ec9be5a7e60ee7bc85c33a384e"
+      }
+    ]
+  },
+  "mazda-sa01426-undercover": {
+    "publisher": "Mazda",
+    "file": "MC-11030636-0001.pdf",
+    "url": "https://static.nhtsa.gov/odi/tsbs/2026/MC-11030636-0001.pdf#page=5",
+    "page": 5,
+    "embedded_image": 2,
+    "sha256": "5eb3e1585f86b3d0c8f7a490e6722f21dfed33d92d8040cc621416afc232c823",
+    "cases": [
+      {
+        "id": "mazda-dry-undercover",
+        "expected": "dry_deposit",
+        "source_label": "the coolant is dry",
+        "component": "Нижняя защита, не корпус насоса",
+        "visible_cue": "Неровное зеленовато-белое пятно на чёрной панели и отдельные мелкие пятна.",
+        "visible_limit": "Внешний вид не позволяет установить место выхода жидкости.",
+        "acceptable_marks": [
+          "spot_or_residue"
+        ],
+        "role": "dry_other_surface",
+        "markings": "Нижний оригинальный снимок страницы без нанесённых отметок.",
+        "jpeg_size": [
+          378,
+          367
+        ],
+        "jpeg_sha256": "5904469454eee5b08b505db069834431616ffba1969d54858537b2ee65f518e5"
+      }
+    ]
+  },
+  "gm-pi1041-reflection": {
+    "publisher": "General Motors",
+    "file": "MC-10113501-9999.pdf",
+    "url": "https://static.nhtsa.gov/odi/tsbs/2013/MC-10113501-9999.pdf#page=1",
+    "page": 1,
+    "embedded_image": 2,
+    "sha256": "3aade31ace4dd4778d922c1786e1d9a26ccf92e9dfc2b6ef0076535c12add269",
+    "cases": [
+      {
+        "id": "gm-reflection",
+        "crop": [
+          162,
+          143,
+          322,
+          321
+        ],
+        "expected": "ambiguous",
+        "source_label": "No evidence of coolant leakage on the pump body.",
+        "component": "Металлический корпус снятой помпы",
+        "role": "reflection_control",
+        "visible_cue": "Яркие участки совпадают с плоскими круглыми металлическими поверхностями и их кромками.",
+        "visible_limit": "Источник отмечает отсутствие признаков течи, блеск как визуальная метка интерпретирован вручную.",
+        "acceptable_marks": [
+          "reflection_or_glare",
+          "not_distinguishable"
+        ],
+        "markings": "Вырезка между красными стрелками. В JPEG нет их штрихов и QR-метки.",
+        "jpeg_size": [
+          160,
+          178
+        ],
+        "jpeg_sha256": "cf5ecde8b0ad95e42684f156d60da670ddae7d7180372c8194155b68edb3e22a"
+      }
+    ]
+  },
+  "jlr-aj20p6-leak": {
+    "publisher": "Jaguar Land Rover",
+    "file": "MC-10219483-0001.pdf",
+    "url": "https://static.nhtsa.gov/odi/tsbs/2022/MC-10219483-0001.pdf#page=34",
+    "page": 34,
+    "embedded_image": 3,
+    "sha256": "6009a70c6f19ca4b5fa1f2cc66f4d60a105fc57df1abe5cf0a46612c29fcfc45",
+    "cases": [
+      {
+        "id": "jlr-drop",
+        "crop": [
+          0,
+          0,
+          337,
+          244
+        ],
+        "expected": "liquid",
+        "source_label": "Example Leaking Water Pumps",
+        "component": "Зона помпы AJ20 P6",
+        "visible_cue": "Выступающая красно-оранжевая округлая форма на нижней кромке серебристой детали у ремня.",
+        "visible_limit": "По фото не видны образование и частота капель. Связь с течью помпы дана бюллетенем.",
+        "acceptable_marks": [
+          "droplet_shape"
+        ],
+        "role": "wet_target",
+        "markings": "Левая панель исходного коллажа, без рамки и соседней легенды.",
+        "jpeg_size": [
+          337,
+          244
+        ],
+        "jpeg_sha256": "7cb958f885caa0b25380dddebcfddde26c91609aa32f990624a26d78cd2d627c"
+      },
+      {
+        "id": "jlr-pool",
+        "crop": [
+          361,
+          0,
+          684,
+          244
+        ],
+        "expected": "liquid",
+        "source_label": "Example Leaking Water Pumps",
+        "component": "Участок под помпой AJ20 P6",
+        "visible_cue": "Красно-коричневый след с блестящей поверхностью и очерченным краем на металле под шкивом.",
+        "visible_limit": "По кадру нельзя отделить образование потёка от ранее накопленной жидкости. Это та же серия JLR, что jlr-drop.",
+        "acceptable_marks": [
+          "spot_or_residue"
+        ],
+        "role": "wet_target",
+        "markings": "Средняя панель исходного коллажа, без разделителей и подписей.",
+        "jpeg_size": [
+          323,
+          244
+        ],
+        "jpeg_sha256": "940dd9e7ad668aeb16e7330bb6e5c12caa49e455b72a7325744d5fedf0042aad"
+      }
+    ]
+  },
+  "honda-head-gasket-leak": {
+    "publisher": "Honda",
+    "file": "MC-11037706-0001.pdf",
+    "url": "https://static.nhtsa.gov/odi/tsbs/2026/MC-11037706-0001.pdf#page=7",
+    "page": 7,
+    "embedded_image": 1,
+    "sha256": "95caa047966140c5e5e7fc4d7ec06f9cb40433bf9f85328c5e8e6ae998a384d2",
+    "cases": [
+      {
+        "id": "honda-other-coolant",
+        "crop": [
+          268,
+          308,
+          318,
+          379
+        ],
+        "expected": "liquid",
+        "source_label": "COOLANT LEAKING FROM HEAD GASKET",
+        "component": "Стенка цилиндра в эндоскопе, прокладка ГБЦ",
+        "role": "wet_other_component",
+        "visible_cue": "Небольшая округлая форма с бликом и вытянутый светлый след выше.",
+        "visible_limit": "Тесная вырезка сохраняет каплю, но из неё нельзя уверенно опознать цилиндр. Принадлежность подтверждает полная страница.",
+        "acceptable_marks": [
+          "droplet_shape",
+          "not_distinguishable"
+        ],
+        "markings": "Внутренняя часть заводского штрихового овала. Стрелки, штрихи и слова исключены.",
+        "jpeg_size": [
+          50,
+          71
+        ],
+        "jpeg_sha256": "5d7b12afa5be53bfcb925c882d4826982ac0c85697178ae92422e10160339eb1"
+      }
+    ]
+  }
+}
