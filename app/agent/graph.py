@@ -294,13 +294,13 @@ class Agent:
             }}
         return None
 
-    def comparison_binding(self, question, previous, source):
+    def comparison_binding(self, question, previous, source, *, prior_readings=None):
         model = self.settings.dialog_context_model
         if not model or not self.model_slots.acquire(blocking=False):
             return None
         base = self.settings.reader_base_url or self.settings.llm_base_url or "http://127.0.0.1:11434"
         try:
-            return bind_comparison(self.text_http, base, model, question, previous, source)
+            return bind_comparison(self.text_http, base, model, question, previous, source, prior_readings=prior_readings)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             log.info("comparison_binding_unavailable error=%s", type(exc).__name__)
             return None

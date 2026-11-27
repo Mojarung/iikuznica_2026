@@ -80,6 +80,32 @@ def test_comparison_selects_corrected_reading_and_keeps_other_conditions_visible
     assert "16 мин соответствует указанному минимуму" in answer
 
 
+def test_followup_can_refer_to_an_earlier_measurement_without_repeating_the_number():
+    source = SOURCE | {"quote": "Зазор между электродами свечи 0,70–0,85 мм."}
+    original = "Какой допустимый зазор свечи?"
+    topic, = topics_from_history([
+        {"role": "user", "text": original},
+        {"role": "assistant", "evidence": [source]},
+        {"role": "user", "text": "Щуп показал 0,78 мм. Это входит в диапазон?"},
+        {"role": "assistant", "context_question": original, "evidence": [source]},
+    ], "ЯМЗ-536")
+    question = "Уточню, это толщина изолятора. Она входит в эти пределы?"
+
+    def classify(current, previous, _, *, prior_readings):
+        assert current == question
+        assert previous == original
+        assert "Щуп показал [замер 1] мм" in prior_readings
+        return ComparisonBinding(relation="different_parameter", reading=0)
+
+    answer, evidence = checked_followup(question, topic, classify)
+    assert "другому параметру" in answer
+    assert evidence == [source]
+    assert checked_followup(
+        "Открой исходную строку.", topic,
+        lambda *_, **__: ComparisonBinding(relation="applies", reading=1),
+    ) is None
+
+
 def test_source_request_does_not_reopen_a_page_for_the_previous_subject():
     state = {
         "intent": "question", "engine": "ЯМЗ-536", "question": "Где открыть указание про этот конденсат?",
