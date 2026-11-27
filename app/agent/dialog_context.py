@@ -48,7 +48,7 @@ class Topic:
 
 AMOUNT = r"(?:\d{1,4}(?:[.,]\d+)?|четыре|пять|сорок)"
 UNIT = r"(?:мм|%|процент\w*|минут\w*|час\w*|[°º]\s*[cс]|градус\w*)"
-MEASURE = re.compile(rf"(?<![\d.,])({AMOUNT})\s*({UNIT})(?![\w%])", re.I)
+MEASURE = re.compile(rf"(?<![\d.,−-])((?:[−-]\s*|минус\s+)?{AMOUNT})\s*({UNIT})(?![\w%])", re.I)
 RANGE = re.compile(rf"(?<![\d.,])({AMOUNT})(?:\s*[-–…]\s*|\s+до\s+)({AMOUNT})\s*({UNIT})(?![\w%])", re.I)
 MINIMUM = re.compile(rf"(не (?:менее|раньше|ранее)(?:,? чем)?(?: через)?)\s+({AMOUNT})\s*({UNIT})(?![\w%])", re.I)
 COMPARISON = re.compile(
@@ -106,7 +106,10 @@ def _unit(value):
 
 
 def _amount(value):
-    return Decimal({"четыре": "4", "пять": "5", "сорок": "40"}.get(value.casefold(), value.replace(",", ".")))
+    normalized = value.casefold().replace("−", "-").replace("минус", "-").replace(",", ".")
+    unsigned = normalized.removeprefix("-").strip()
+    magnitude = {"четыре": "4", "пять": "5", "сорок": "40"}.get(unsigned, unsigned)
+    return Decimal(("-" if normalized.startswith("-") else "") + magnitude)
 
 
 def checked_followup(question, topic: Topic) -> tuple[str, list[dict]] | None:
@@ -135,7 +138,7 @@ def checked_followup(question, topic: Topic) -> tuple[str, list[dict]] | None:
         return None
     current = re.split(r"[.!?]\s+(?=после\s+(?:не[её]|остановк\w+)\s+прошло\b)", question, flags=re.I)[-1]
     quantities = MEASURE.findall(current)
-    if len(quantities) != 1:
+    if len(quantities) != 1 or RANGE.search(current):
         return None
     raw, unit = quantities[0]
     unit = _unit(unit)
