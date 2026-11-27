@@ -12,6 +12,7 @@ import { MachinePicker } from "./MachinePicker";
 import { TicketPreview } from "./TicketPreview";
 import { ChatTurn, ChatWait } from "./ChatTurn";
 import { ChatPhoto } from "./ChatPhoto";
+import { useVoiceInput } from "./useVoiceInput";
 import "./mechanic.css";
 import "./chat.css";
 
@@ -141,8 +142,18 @@ export function Mechanic({ profile, vehicles, selection }: {
   const source = linkedSource.dialogId === dialog?.dialog_id
     ? evidence.find((item) => item.source_id === linkedSource.sourceId)
     : undefined;
+  const locked = restoring || busy || Boolean(reconciling);
+  const canDictate = Boolean(sessionId) && !locked && !dialog?.pending && !source && !attachment && !activeResultMode;
+  const voice = useVoiceInput(JSON.stringify([profile, vehicleId, sessionId, dialog?.dialog_id]), canDictate, text => {
+    setQuestion(draft => (draft + (draft && !/\s$/.test(draft) ? " " : "") + text).slice(0, 1500));
+  });
+  const voiceActive = voice.phase !== "idle";
+  const voiceStatus = voice.error || ({
+    idle: "", starting: "Запрашиваю микрофон…", listening: "Слушаю…", stopping: "Распознаю речь…",
+  }[voice.phase]);
 
   function restore(id: string) {
+    voice.cancel();
     setRestoring(true);
     const controller = new AbortController();
     turnRequest.current = controller;
@@ -297,6 +308,7 @@ export function Mechanic({ profile, vehicles, selection }: {
 
   function choose(vid: string, sid: string, force = false) {
     if (!force && vid === vehicleId && sid === sessionId && dialog) return;
+    voice.cancel();
     turnRequest.current?.abort();
     turnRequest.current = null;
     pendingRequest.current?.abort();
@@ -346,6 +358,7 @@ export function Mechanic({ profile, vehicles, selection }: {
                      text?: string, photo?: PhotoAction, retry = false) {
     if (turnRequest.current || reconciling || (dialog?.pending && !retry) || !vehicleId || !sessionId) return;
     if (photo && !canAttach) return;
+    voice.cancel();
     const controller = new AbortController();
     const { signal } = controller;
     turnRequest.current = controller;
@@ -461,7 +474,6 @@ export function Mechanic({ profile, vehicles, selection }: {
 
   const visibleChecks = sessions.length ? sessions
     : context ? [context.latest] : [];
-  const locked = restoring || busy || Boolean(reconciling);
   return <>
     <section className="garage" hidden={Boolean(source)} aria-label="Диалог диагностики">
       <div className="conversation-desk">
@@ -619,13 +631,23 @@ export function Mechanic({ profile, vehicles, selection }: {
                   <Icon name="pulse"/><span>Проверить звук<span className="diagnose-shortcut-detail"> двигателя</span></span>
                 </button>
               </div>
-              <button type="submit" className="chat-send"
-                title={attachment ? "Отправить на фотоосмотр" : "Отправить"}
-                aria-label={attachment ? "Отправить на фотоосмотр" : "Отправить"}
-                disabled={locked || dialog?.pending || (!attachment && !question.trim()) || !sessionId}>
-                <Icon name="send"/>
-              </button>
+              <div className="composer-send-tools">
+                {voice.supported && !attachment && !activeResultMode && <button
+                  type="button" className="chat-voice" data-active={voiceActive || undefined}
+                  aria-label={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
+                  title={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
+                  disabled={!canDictate || voice.phase === "stopping"} onClick={voice.toggle}>
+                  <Icon name={voiceActive ? "stop" : "mic"}/>
+                </button>}
+                <button type="submit" className="chat-send"
+                  title={attachment ? "Отправить на фотоосмотр" : "Отправить"}
+                  aria-label={attachment ? "Отправить на фотоосмотр" : "Отправить"}
+                  disabled={locked || dialog?.pending || (!attachment && !question.trim()) || !sessionId}>
+                  <Icon name="send"/>
+                </button>
+              </div>
             </div>
+            {voiceStatus && <p className="chat-voice-status" data-error={Boolean(voice.error)} role="status">{voiceStatus}</p>}
             {photoError && <p className="garage-error" role="alert">{photoError}</p>}
             {photoRetry && <button type="button" className="chat-photo-add" disabled={locked}
               onClick={() => void act("photo", undefined, photoRetry, true)}>Повторить фотоход</button>}
