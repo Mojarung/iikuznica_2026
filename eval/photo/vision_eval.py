@@ -234,7 +234,13 @@ def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
             result["finish_reason"] = choice["finish_reason"]
             if choice["finish_reason"] != "stop":
                 raise ValueError("Expected a complete provider response.")
-        result["observation"] = schema_type.model_validate_json(result["response"]).model_dump()
+        content = result["response"]
+        if a6_api_key is not None and isinstance(content, str):
+            content = content.strip()
+            if content.startswith("```json\n") and content.endswith("\n```"):
+                content = content.removeprefix("```json\n").removesuffix("\n```")
+                result["json_fenced"] = True
+        result["observation"] = schema_type.model_validate_json(content).model_dump()
     except (httpx.HTTPError, IndexError, KeyError, TypeError, ValueError) as exc:
         result["error"] = type(exc).__name__
     return result | {"seconds": round(perf_counter() - started, 3)}
@@ -250,8 +256,11 @@ def main():
     parser.add_argument("--ollama", default="http://127.0.0.1:21438")
     parser.add_argument("--model", help=f"Defaults to {DEFAULT_A6_MODEL} for A6API and qwen3.5:4b for Ollama.")
     parser.add_argument("--backend", choices=["ollama", "a6api"], default="ollama")
+    parser.add_argument("--timeout", type=int, default=30, help="Request timeout in seconds.")
     parser.add_argument("--case", action="append", help="Run only the specified case ID. Repeat to select more cases.")
     args = parser.parse_args()
+    if args.timeout < 1:
+        parser.error("--timeout must be positive.")
     frames = [frame for manifest in args.manifest or [MANIFEST]
               for frame in prepare_images(json.loads(manifest.read_text()), args.pdf_dir)]
     if args.case:
@@ -275,7 +284,7 @@ def main():
     else:
         base_url = args.ollama.rstrip("/")
         model = args.model or "qwen3.5:4b"
-    with httpx.Client(timeout=30, trust_env=False) as client, args.output.open("x") as reports:
+    with httpx.Client(timeout=args.timeout, trust_env=False) as client, args.output.open("x") as reports:
         if args.backend == "ollama":
             version = client.get(base_url + "/api/version")
             version.raise_for_status()

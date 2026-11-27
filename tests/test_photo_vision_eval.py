@@ -116,6 +116,7 @@ def test_a6api_vision_preserves_jpeg_schema_usage_and_provider_errors(jpeg=None)
 
     responses = iter([
         httpx.Response(200, json=envelope(json.dumps(expected)), headers={"x-request-id": "fixture-request"}),
+        httpx.Response(200, json=envelope("```json\n" + json.dumps(expected) + "\n```")),
         httpx.Response(200, json=envelope(json.dumps(expected | {"extra": "unsupported"}))),
         httpx.Response(200, json=envelope("```json\n{}\n```")),
         httpx.Response(200, json=envelope(json.dumps(expected), finish="length")),
@@ -142,16 +143,19 @@ def test_a6api_vision_preserves_jpeg_schema_usage_and_provider_errors(jpeg=None)
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         records = [evaluate(client, endpoint, "gemini-3.5-flash-lite", "baseline", jpeg, a6_api_key="fixture-token")
-                   for _ in range(5)]
-    valid, extra_field, fenced, truncated, unsupported = records
+                   for _ in range(6)]
+    valid, valid_fenced, extra_field, fenced, truncated, unsupported = records
     assert valid["observation"] == expected
+    assert valid_fenced["observation"] == expected
+    assert valid_fenced["json_fenced"] is True
+    assert valid_fenced["response"].startswith("```json\n")
     assert valid["upstream_model"] == "returned-model"
     assert valid["usage"] == usage
     assert valid["request_id"] == "fixture-request"
     assert extra_field["request_id"] == "fixture-completion"
     assert extra_field["error"] == fenced["error"] == "ValidationError"
     assert truncated["error"] == "ValueError"
-    assert all("observation" not in record for record in records[1:])
+    assert all("observation" not in record for record in records[2:])
     assert unsupported["http_status"] == 400 and unsupported["error"] == "HTTPStatusError"
     assert unsupported["request_id"] is None
     assert "provider_error" not in unsupported
