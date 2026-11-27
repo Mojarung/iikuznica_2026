@@ -105,6 +105,118 @@ async function stubService(page: Page, sourceEvidence = evidence,
   return { diagnosisRequests, confirmations, patchRequests };
 }
 
+async function stubVoice(page: Page, supported = true) {
+  await page.addInitScript((available) => {
+    type Result = { transcript: string }[] & { isFinal: boolean };
+    let current: RecognitionStub | undefined;
+    let stops = 0;
+    let aborts = 0;
+    class RecognitionStub {
+      lang = "";
+      continuous = true;
+      interimResults = true;
+      onstart?: () => void;
+      onend?: () => void;
+      onresult?: (event: { resultIndex: number; results: Result[] }) => void;
+      onerror?: (event: { error: string }) => void;
+
+      start() {
+        current = this;
+        this.onstart?.();
+      }
+
+      stop() { stops++; }
+      abort() { aborts++; }
+    }
+
+    Object.defineProperty(window, "SpeechRecognition", { value: undefined, configurable: true });
+    Object.defineProperty(window, "webkitSpeechRecognition", {
+      value: available ? RecognitionStub : undefined, configurable: true,
+    });
+    Object.defineProperty(window, "voiceTest", { value: {
+      emit: (transcript: string, isFinal: boolean) =>
+        current?.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript }], { isFinal })] }),
+      end: () => current?.onend?.(),
+      deny: () => current?.onerror?.({ error: "not-allowed" }),
+      snapshot: () => ({
+        stops, aborts, lang: current?.lang, continuous: current?.continuous, interimResults: current?.interimResults,
+      }),
+    } });
+  }, supported);
+}
+
+test("диктует вопрос по-русски в редактируемый черновик", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await stubService(page);
+  await stubVoice(page);
+  const sent: string[] = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/messages")) sent.push(request.postDataJSON().question);
+  });
+  await page.goto("/");
+  const question = page.getByRole("textbox", { name: "Вопрос механику" });
+  await question.fill("Подскажите,");
+  await page.getByRole("button", { name: "Ввести голосом" }).click();
+  await expect(page.getByText("Слушаю…", { exact: true })).toBeVisible();
+  await page.evaluate(() => Reflect.get(window, "voiceTest").emit("неполный текст", false));
+  await expect(question).toHaveValue("Подскажите,");
+  await page.getByRole("button", { name: "Остановить диктовку" }).click();
+  await expect(page.getByText("Распознаю речь…", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, "voiceTest").snapshot())).toEqual({
+    stops: 1, aborts: 0, lang: "ru-RU", continuous: false, interimResults: false,
+  });
+  await page.evaluate(() => {
+    const voiceTest = Reflect.get(window, "voiceTest");
+    voiceTest.emit("как проверить зазор?", true);
+    voiceTest.end();
+  });
+  await expect(question).toHaveValue("Подскажите, как проверить зазор?");
+  await expect(page.getByRole("button", { name: "Ввести голосом" })).toBeEnabled();
+  expect(sent).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await question.fill("Подскажите, как проверить зазор клапанов?");
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(page.getByText("Результат поиска в руководстве.")).toBeVisible();
+  expect(sent).toEqual(["Подскажите, как проверить зазор клапанов?"]);
+});
+
+test("сохраняет черновик при запрете микрофона и отбрасывает результат предыдущей проверки", async ({ page }) => {
+  await stubService(page);
+  await stubVoice(page);
+  await page.goto("/");
+  const question = page.getByRole("textbox", { name: "Вопрос механику" });
+  const mic = page.getByRole("button", { name: "Ввести голосом" });
+  await question.fill("Мой вопрос");
+  await mic.click();
+  await page.evaluate(() => Reflect.get(window, "voiceTest").deny());
+  await expect(page.getByText("Разрешите доступ к микрофону в настройках сайта.")).toBeVisible();
+  await expect(question).toHaveValue("Мой вопрос");
+
+  await mic.click();
+  const checkButton = page.getByRole("button", { name: /^Дата проверки/ });
+  const checkPicker = page.getByRole("dialog", { name: "Выбрать проверку" });
+  await checkButton.click();
+  await checkPicker.getByRole("button", { name: /S-0008/ }).click();
+  await expect(checkPicker).toBeHidden();
+  await checkButton.click();
+  await expect(checkPicker.getByRole("button", { name: /S-0008/ })).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Escape");
+  await question.fill("Другой вопрос");
+  await page.evaluate(() => Reflect.get(window, "voiceTest").emit("старая диктовка", true));
+  await expect(question).toHaveValue("Другой вопрос");
+  expect(await page.evaluate(() => Reflect.get(window, "voiceTest").snapshot().aborts)).toBe(1);
+});
+
+test("в браузере без распознавания речи отправляет обычный текст", async ({ page }) => {
+  await stubService(page);
+  await stubVoice(page, false);
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Ввести голосом" })).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Вопрос механику" }).fill("Как проверить зазор?");
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(page.getByText("Результат поиска в руководстве.")).toBeVisible();
+});
+
 test("на телефоне находит машину и выбирает нужную запись", async ({ page }) => {
   await stubService(page);
   const second = {
