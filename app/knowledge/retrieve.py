@@ -42,6 +42,21 @@ MANUAL_REQUEST = re.compile(
 CHARACTERISTIC = re.compile(r"\b(?:(?:основн|техническ)[а-яё]*\s+){1,2}характеристик[а-яё]*\b", re.I)
 PART_IDENTIFIER = re.compile(r"(?<![\w.])\d{3,7}\.\d{5,8}(?:-\d{1,3})?(?![\w-]|\.\d)")
 IDENTIFIER_DASHES = str.maketrans("–—‑", "---")
+MANUAL_ABBREVIATIONS = {
+    "ож": "охлаждающая жидкость",
+    "тнвд": "топливный насос высокого давления",
+    "ткр": "турбокомпрессор",
+    "рог": "рециркуляция отработавших газов",
+    "egr": "рециркуляция отработавших газов",
+    "гбц": "головка блока цилиндров",
+}
+TERM_SEPARATORS = str.maketrans({character: " " for character in ".,?!;:()«»[]/–—-"})
+
+
+def expand_manual_abbreviations(question):
+    words = question.casefold().translate(TERM_SEPARATORS).split()
+    expansions = dict.fromkeys(MANUAL_ABBREVIATIONS[word] for word in words if word in MANUAL_ABBREVIATIONS)
+    return question + "\n" + "; ".join(expansions) if expansions else question
 
 
 def requested_manuals(question):
@@ -329,6 +344,7 @@ class Knowledge:
         return local_fragments(manifests[0].parent) if manifests else ()
 
     def _expand(self, question):
+        question = expand_manual_abbreviations(question)
         if self.fault_path.is_file():
             names = fault_types(self.fault_path)
             return FAULT_CODES.sub(lambda m: f"{m[0]} {names.get(m[0].upper(), '')}", question)
