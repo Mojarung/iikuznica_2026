@@ -10,6 +10,24 @@ from app.agent.quote_reader import (
 )
 
 
+def test_procedure_cannot_invent_a_gear_or_idle_condition():
+    text = "Запустить двигатель при включённой прямой передаче и проработать на режиме 1400–1600 об/мин."
+    hit = {"source_id": "conservation", "engine_scope": ["ЯМЗ-236М2"], "text": text}
+    for answer in ("Работать на первой передаче.", "Работать на холостом ходу."):
+        selection = GroundedAnswer(answer=answer, passages=[{"fragment": 1, "quote": text}])
+        assert ground_answer("ЯМЗ-236М2", "В каком режиме прокрутить коробку передач?", [hit], selection) is None
+
+
+def test_line_selection_preserves_the_torque_for_each_fastener():
+    text = ("Завернуть гайку ключом S=22, обеспечив затяжку моментом\nМкр=28–32 Н м.\n"
+            "Завернуть гайку ключом S=19, обеспечив затяжку моментом\nМкр=28–32 Н м.")
+    hit = {"source_id": "pipe", "engine_scope": ["ЯМЗ-536"], "text": text}
+    selection = Selection(citations=[{"fragment": 1, "first": 1, "last": 3}])
+    result = render_selection("ЯМЗ-536", "Какими ключами и каким моментом затянуть гайки?", [hit], selection)
+    assert result["text"].count("28–32") == 2
+    assert result["evidence"][0]["quoted_lines"] == [1, 4]
+
+
 def test_reader_deadline_during_recovery_remains_a_timeout(monkeypatch):
     clock = iter((0, 0, 20))
     monkeypatch.setattr(quote_reader, "perf_counter", lambda: next(clock))

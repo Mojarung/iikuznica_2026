@@ -29,7 +29,7 @@ uv run --locked python -m eval.check_dialog_sources prepared/dialog-eval/run.jso
 
 ## Сравнение вариантов памяти
 
-Запустите две локальные копии API с одинаковым корпусом и `READER_MODEL`. На одной задайте `DIALOG_CONTEXT_MODEL=qwen3.5:4b`, вторую используйте как контроль. Раннер последовательно задаёт те же вопросы обеим копиям через учебный профиль, сохраняет ответы и проверяет ожидаемую страницу в последней реплике.
+Запустите две локальные копии API с одинаковым корпусом и `READER_MODEL`. На одной задайте `DIALOG_CONTEXT_MODEL=qwen3.5:4b`, на контрольной задайте `DIALOG_CONTEXT_MODEL=` явно. Раннер последовательно задаёт те же вопросы обеим копиям через учебный профиль, сохраняет ответы и проверяет ожидаемую страницу в последней реплике.
 
 ```sh
 uv run --locked python -m eval.compare_context eval/dialog_context_checks.jsonl prepared/dialog-eval/context.jsonl \

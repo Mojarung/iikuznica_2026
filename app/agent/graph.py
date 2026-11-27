@@ -9,21 +9,24 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agent.dialog_context import conversation_action, decide, literals, previous_reference, topics_from_history
+from app.agent.dialog_context import checked_followup, conversation_action, decide, literals, previous_reference, topics_from_history
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
     VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
-    combine_answers, conditional_catalogue_reply, make_reply, make_verdict, mentioned_engines, question_parts,
+    combine_answers, conditional_catalogue_reply, make_reply, make_verdict, mentioned_engines,
+    press_fit_conflict_reply, question_parts,
     ranked_excerpts, reviewed_clause,
     unusable_diagnosis_reason,
 )
 from app.agent.limitations import limitation_for
 from app.agent.quote_reader import REFERENCE_IDENTITY, may_reference_position, read_quotes, reader_fragments
-from app.agent.refusal_reason import explain_missing_evidence, hot_adjustment_refusal, missing_manual_requirement, refusal_reason
+from app.agent.refusal_reason import (
+    disabled_duration_requirement, explain_missing_evidence, hot_adjustment_refusal, missing_manual_requirement, refusal_reason,
+)
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
 from app.integrations.observation import UNKNOWN_DESCRIPTION, public_observation
-from app.knowledge.catalog import MANUALS, catalogue_scope_question
+from app.knowledge.catalog import MANUALS, catalogue_scope_question, covers_reviewed_compound
 from app.knowledge.norms import TechnicalNorm
 from app.knowledge.extract_norm import (
     extract_fuel_rail_catalogue_reply, extract_norm_reply, extract_positioned_parts_reply, extract_pump_delivery_reply,
@@ -44,6 +47,15 @@ DIAGNOSIS_REQUEST = re.compile(
     r"(?:текущей|выбранной|этой)\s+проверки))?\s*[.!?]*$", re.I,
 )
 VALVE_QUERY = "Проверка и регулировка теплового зазора клапанов"
+SOURCE_REQUEST = re.compile(
+    r"\b(?:покажи,?\s+откуда\b|где\s+(?:это|именно|есть|открыть|искать|посмотреть|предостережение|эта\s+операция)\b|"
+    r"(?:покажи|открой|дай|пришли)\b[^.!?]{0,32}"
+    r"\b(?:страниц\w*|выдержк\w*|фрагмент\w*|цитат\w*|ссылк\w*|строк\w*|пункт\w*|источник\w*|таблиц\w*))",
+    re.I,
+)
+MANUAL_SWITCH = re.compile(r"\b(?:этого\s+же|того\s+же|сверь\s+теперь|именно\s+из)\b", re.I)
+NEW_TOPIC = re.compile(r"\b(?:теперь\s+вопрос|сменим\s+тему|другой\s+узел)\b", re.I)
+NAMED_SOURCE_TOPIC = re.compile(r"\b(?:про|об?)\s+(?:этот|эту|это|эти)\s+([а-яё]{5,})", re.I)
 CONVERSATION_REPLIES = {
     "greeting": "Здравствуйте! Чем помочь с выбранной машиной?",
     "thanks": "Пожалуйста.",
@@ -53,6 +65,22 @@ CONVERSATION_REPLIES = {
     ),
     "farewell": "До связи.",
 }
+
+
+def manual_question(question: str) -> str:
+    question = re.sub(r"\bмаслонасос\w*\b", "масляный насос", question, flags=re.I)
+    question = re.sub(r"\b(?:тосол\w*|охлаждайк\w*)\b", "охлаждающая жидкость", question, flags=re.I)
+    if re.search(r"\bградус\w*\b", question, re.I) and re.search(r"охлаждающ\w*\s+жидкост", question, re.I):
+        question += " Температура охлаждающей жидкости."
+    if re.search(r"\b(?:минимальн\w*|нижн\w*)\b[^.!?]*\bоктан\w*", question, re.I) and not re.search(
+            r"\b(?:бензин|топлив|измер|метод)\w*\b", question, re.I):
+        question += " Октановое число бензина."
+    if re.search(r"натяж\w*[^.!?]*рем[её]?н|рем[её]?н\w*[^.!?]*натяж", question, re.I):
+        question = re.sub(r"\b(?:мерить|замерять|измерять)\b", "проверять", question, flags=re.I)
+    if re.search(r"\bвпуск\w*\s+и\s+выпуск\w*\b", question, re.I) and re.search(r"\bзазор\w*\b", question, re.I):
+        if not re.search(r"\b(?:клапан|коллектор|форсун|фланц|поршн)\w*\b", question, re.I):
+            question += " Тепловые зазоры клапанов."
+    return question
 
 
 class Turn(TypedDict, total=False):
@@ -75,12 +103,14 @@ class Turn(TypedDict, total=False):
     context_question: str
     context_evidence: list[dict]
     context_manual_ids: list[str]
+    context_source_lookup: bool
 
 
 class Agent:
-    def __init__(self, settings, http, knowledge, checkpointer=None):
+    def __init__(self, settings, http, knowledge, checkpointer=None, *, text_http=None):
         self.settings = settings
         self.http = http
+        self.text_http = text_http if text_http is not None else http
         self.knowledge = knowledge
         self.selector = build_selector(settings)
         citation_model = build_model(settings, timeout=3)
@@ -124,6 +154,9 @@ class Agent:
         if state["intent"] in fixed:
             return {"tool": fixed[state["intent"]]}
         question = state["question"].strip()
+        if re.fullmatch(r"(?:как проверить,?\s+)?какой двигатель (?:сейчас\s+)?выбран[.?]*", question, re.I):
+            return {"tool": "refuse", "reply": {"kind": "conversation", "evidence": [],
+                    "text": f"Выбран двигатель {state['engine']}. Его обозначение показано в карточке выбранной машины."}}
         conflicting = sorted(mentioned_engines(question) - {state["engine"]})
         if conflicting and not (catalogue_scope_question(question) and any(
             set(conflicting) | {state["engine"]} <= set(manual.engines) for manual in MANUALS.values()
@@ -135,6 +168,11 @@ class Agent:
                         "в этом диалоге. Выберите соответствующую машину.",
             }}
         limitation = refusal_reason(question) or limitation_for(question)
+        if not limitation and re.fullmatch(r"как\s+(?:проверить|подтвердить)\s+(?:именно\s+)?этот\s+факт"
+                                           r"(?:\s+по\s+машине)?[?.!]*", question, re.I):
+            previous = next((message["text"] for message in reversed(state.get("dialog_messages", []))
+                             if message["role"] == "user"), "")
+            limitation = refusal_reason(previous)
         if limitation:
             return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [], "text": limitation}}
         if TEMPERATURE_FOLLOW_UP.fullmatch(question):
@@ -153,7 +191,16 @@ class Agent:
         elif DIAGNOSIS_REQUEST.search(question):
             requested = "diagnose"
         if requested == "search_manuals":
-            route = self.route_conversation(state) or self.route_with_context(state)
+            topics = topics_from_history(state.get("dialog_messages", []), state["engine"])
+            route = self.open_dialog_source(state, topics)
+            if not route and topics and not requested_manuals(question):
+                if checked := checked_followup(question, topics[0]):
+                    text, sources = checked
+                    route = {"tool": "refuse", "context_question": topics[0].question,
+                             "reply": {"kind": "evidence", "text": text, "evidence": sources}}
+                    if topics[0].manual_ids is not None:
+                        route["context_manual_ids"] = sorted(topics[0].manual_ids)
+            route = route or self.route_conversation(state) or self.route_with_context(state)
             if route:
                 return route
         selection = self.choose_with_model(state, requested) if self.selector else {"model_status": "disabled"}
@@ -161,13 +208,47 @@ class Agent:
             return selection
         return {**selection, "tool": requested, "search_question": question}
 
+    def open_dialog_source(self, state: Turn, topics) -> dict | None:
+        question = state["question"]
+        explicit = requested_manuals(question)
+        switch = bool(explicit and MANUAL_SWITCH.search(question))
+        if not (switch or SOURCE_REQUEST.search(question)):
+            return None
+        if re.search(r"\b(?:оба|обе|дв[ае]|нов\w*|друг\w*)\b", question, re.I):
+            return None
+        messages = state.get("dialog_messages", [])
+        if not topics:
+            return None
+        topic = topics[0]
+        last_user = next((message["text"] for message in reversed(messages) if message["role"] == "user"), "")
+        named = NAMED_SOURCE_TOPIC.search(question)
+        topic_text = " ".join([topic.question, *(hit.get("quote", "") for hit in topic.evidence)])
+        if (NEW_TOPIC.search(last_user) and not topic.question.startswith(last_user[:80])) or (
+            named and not re.search(r"\b" + re.escape(named[1][:5]), topic_text, re.I)
+        ):
+            return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [],
+                    "text": "Для указанной темы нет подтверждённой страницы. Уточните, по какому узлу нужна ссылка."}}
+        manuals = explicit if explicit is not None else topic.manual_ids
+        scope = {} if manuals is None else {"context_manual_ids": sorted(manuals)}
+        evidence = [hit for hit in topic.evidence if manuals is None or hit.get("manual_id") in manuals]
+        if evidence:
+            return {"tool": "refuse", "context_question": topic.question, **scope, "reply": {
+                "kind": "evidence", "evidence": evidence, "subject": topic.subject,
+                "text": "В предыдущем ответе по этой теме были эти страницы.",
+            }}
+        if explicit and (switch or not evidence):
+            query = topical_question(topic.question) + "\n" + question
+            return {"tool": "search_manuals", "search_question": query, "context_question": topic.question,
+                    "context_source_lookup": True, **scope}
+        return None
+
     def route_conversation(self, state: Turn) -> dict | None:
         model = self.settings.dialog_context_model
         if not model or not self.model_slots.acquire(blocking=False):
             return None
         base = self.settings.reader_base_url or self.settings.llm_base_url or "http://127.0.0.1:11434"
         try:
-            action = conversation_action(self.http, base, model, state["question"])
+            action = conversation_action(self.text_http, base, model, state["question"])
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             log.info("conversation_route_unavailable trace_id=%s error=%s",
                      state.get("trace_id"), type(exc).__name__)
@@ -192,11 +273,11 @@ class Agent:
         question = state["question"]
         try:
             context_deadline = perf_counter() + 10
-            decision = decide(self.http, base, model, question, topics)
+            decision = decide(self.text_http, base, model, question, topics)
             remaining = context_deadline - perf_counter()
             fallback = None
             if decision.mode == "standalone" and remaining >= 1:
-                fallback = previous_reference(self.http, base, model, question, topics, timeout=remaining)
+                fallback = previous_reference(self.text_http, base, model, question, topics, timeout=remaining)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             log.info("dialog_context_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
             return None
@@ -233,7 +314,7 @@ class Agent:
             previous_question = topic.question if explicit_manuals is None else topical_question(topic.question)
             query = previous_question + "\n" + question
             log.info("dialog_reference_recovered trace_id=%s", state.get("trace_id"))
-            return {"tool": "search_manuals", "search_question": query, "context_question": query,
+            return {"tool": "search_manuals", "search_question": query, "context_question": topic.question,
                     "context_evidence": evidence, **scope}
         query = (decision.query or "").strip()
         query_manuals = requested_manuals(query)
@@ -244,7 +325,7 @@ class Agent:
             query = question
         # The selected topic can still support a follow-up that mentions a new
         # value or property. Its citation is a reader candidate, not a conclusion.
-        return {"tool": "search_manuals", "search_question": query, "context_question": query,
+        return {"tool": "search_manuals", "search_question": query, "context_question": topic.question,
                 "context_evidence": evidence, **scope}
 
     def choose_with_model(self, state: Turn, requested: str) -> dict:
@@ -315,11 +396,13 @@ class Agent:
                 diagnosis.get("anomaly_title"), description if description != UNKNOWN_DESCRIPTION else None,
             )))
         else:
-            question = state.get("search_question") or state["question"]
+            question = manual_question(state.get("search_question") or state["question"])
         search_question = question
-        if not automatic and state.get("context_question"):
+        if not automatic and state.get("context_question") and not state.get("context_source_lookup"):
             # Use resolved references to find sources. Judge the answer against the user's actual request.
             question = state["question"]
+        if not automatic and (requirement := disabled_duration_requirement(search_question)):
+            return {"reply": {"kind": "evidence", "text": requirement, "evidence": []}}
         start = perf_counter()
         try:
             scope = {"manual_ids": state["context_manual_ids"]} if "context_manual_ids" in state else {}
@@ -332,10 +415,14 @@ class Agent:
                  perf_counter() - start, len(candidates))
         if not automatic and (cold := hot_adjustment_refusal(question)):
             return {"reply": {"kind": "evidence", "text": cold, "evidence": []}}
+        if not automatic and (conflict := press_fit_conflict_reply(state["engine"], question, candidates)):
+            return {"reply": conflict}
         if not automatic and (catalogue := conditional_catalogue_reply(state["engine"], question, candidates)):
             return {"reply": catalogue}
         reply = make_reply(state["engine"], candidates, question, automatic)
         parts = question_parts(question) if not automatic else []
+        if parts and any(covers_reviewed_compound(hit, question) for hit in reply["evidence"]):
+            parts = []
         part_table = positioned_parts_request(question) if not automatic else None
         if not automatic and (part_table or parts or not reply.get("subject")) and hasattr(self.knowledge, "page_passages"):
             try:
@@ -381,7 +468,7 @@ class Agent:
             return None
         try:
             return explain_missing_evidence(
-                self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
+                self.text_http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
                 self.settings.reader_model, question, timeout,
             )
         except (ValueError, KeyError, httpx.HTTPError) as exc:
@@ -392,8 +479,12 @@ class Agent:
 
     def answer_parts(self, state, parts, initial, question, full_reply):
         replies = []
-        scope = {"manual_ids": state["context_manual_ids"]} if "context_manual_ids" in state else {}
+        manuals = state.get("context_manual_ids", requested_manuals(question))
+        scope = {} if manuals is None else {"manual_ids": manuals}
         for part in parts:
+            part_manuals = requested_manuals(part)
+            if manuals is not None:
+                part_manuals = set(manuals) if part_manuals is None else part_manuals & set(manuals)
             try:
                 found = self.knowledge.search(state["fleet_id"], state["engine"], part, **scope)
             except Exception as exc:
@@ -403,7 +494,8 @@ class Agent:
             candidates = {hit["source_id"]: hit for hit in [*found, *initial]}
             # Keep operating restrictions from the full request when answering a subordinate clause.
             compatible = [hit for hit in candidates.values()
-                          if not hit.get("norm") or TechnicalNorm(**hit["norm"]).applies_to(question)]
+                          if (part_manuals is None or hit.get("manual_id") in part_manuals)
+                          and (not hit.get("norm") or TechnicalNorm(**hit["norm"]).applies_to(question))]
             answer = make_reply(state["engine"], compatible, part)
             if not answer.get("subject"):
                 answer = (extract_norm_reply(state["engine"], part, compatible)
@@ -423,7 +515,9 @@ class Agent:
                     answer = full_reply
                 else:
                     answer = reviewed_clause(full_reply, part)
-            replies.append(answer if answer and answer.get("evidence") else None)
+            replies.append(answer if answer and answer.get("evidence") and (
+                part_manuals is None or all(hit.get("manual_id") in part_manuals for hit in answer["evidence"])
+            ) else None)
         return replies
 
     def pick_excerpt(self, state: Turn, question: str, candidates: list[dict]) -> dict | None:
@@ -463,7 +557,7 @@ class Agent:
                 if not fragments:
                     return None
                 reply, details = read_quotes(
-                    self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
+                    self.text_http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
                     self.settings.reader_model, state["engine"], search_question, fragments, verify=True, timeout=20, original_question=question,
                 )
                 log.info("manual_reader trace_id=%s elapsed_ms=%s accepted=%s", state.get("trace_id"),

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from app.agent.evidence import press_fit_conflict_reply
 from app.knowledge.catalog import MANUALS, applicable_engines
 from app.knowledge.ingest import PdfDocument, page_fragments, pdf_lines, sha256_file
 from app.knowledge.retrieve import rank
@@ -77,6 +78,42 @@ def test_common_cooling_regions_keep_complete_flow_conditions_without_drive_vari
     query = "Куда идёт охлаждающая жидкость на холодном двигателе и какие клапаны термостата открыты или закрыты?"
     for engine in manual.engines:
         assert rank(all_hits, engine, query)[0] == thermostat
+
+
+def test_press_fit_figure_keeps_the_dimensions_and_their_seal_codes_together():
+    manual = MANUALS["zmz-4090-re-rk"]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires original PDF")
+    with PdfDocument(path) as document, closing(document[149]) as pump:
+        hits, _ = page_fragments(manual, pump, 150, ZMZ_DIGEST)
+    figure = next(hit for hit in hits if "Размер А:" in hit["text"])
+    assert figure["text"].startswith("Рис.115. Запрессовка уплотнения\nводяного насоса\nРазмер А:")
+    assert "10,6 мм – для уплотнения 40522.1307020" in figure["text"]
+    assert "11,2 мм – для уплотнения 409051.1307020-01" in figure["text"]
+    assert "10,8 мм - для уплотнения 409051.1307020-02" in figure["text"]
+    assert "Рис.116" not in figure["text"] and figure["engine_scope"] == list(manual.engines)
+
+
+def test_crankshaft_press_fit_flags_conflicting_kelvin_ranges_from_both_pages():
+    manual = MANUALS["yamz-236-rk"]
+    path = Path(os.getenv("MANUALS_PATH", "materials")) / manual.filename
+    if not path.exists():
+        pytest.skip("requires original PDF")
+    digest = sha256_file(path)
+    with PdfDocument(path) as document:
+        hits = []
+        for number in (100, 225):
+            with closing(document[number - 1]) as page:
+                hits += page_fragments(manual, page, number, digest)[0]
+    question = "До какой температуры нагревают шестерню и противовес перед напрессовкой и как стопорят гайку?"
+    reply = press_fit_conflict_reply("ЯМЗ-236М2", question, hits)
+    assert [source["pdf_page"] for source in reply["evidence"]] == [100, 225]
+    assert "408 до 458 К" in reply["evidence"][0]["quote"]
+    assert "378 до 428 К" in reply["evidence"][1]["quote"]
+    assert all(term in reply["text"] for term in ("135–185 °C", "расходятся", "замковой шайбы"))
+    assert press_fit_conflict_reply("ЯМЗ-536", question, hits) is None
+    assert press_fit_conflict_reply("ЯМЗ-236М2", "До какой температуры нагревают ступицу шестерни?", hits) is None
 
 
 def test_common_assembly_regions_preserve_original_conditions_and_page_boundaries():
@@ -211,7 +248,7 @@ def test_common_zmz_operations_and_repairs_are_searchable_with_original_conditio
     assert "Диаметр отверстия шатуна" not in source[125]
     assert "Федерал-Могул" not in source[128] and "Осевой зазор коленчатого вала" in source[128]
     assert "прикладывать ударное усилие" not in source[147]
-    assert "Запрессовка уплотнения" in source[150] and "для уплотнения 409051" not in source[150]
+    assert "Запрессовка уплотнения" in source[150] and "для уплотнения 409051.1307020-02" in source[150]
     assert "термоклапана" not in source[154] and "Система вентиляции" not in source[158]
     sensor = "Где размещён датчик абсолютного давления и температуры воздуха во впускном коллекторе?"
     assert any(hit["pdf_page"] == 80 for hit in rank(fragments, "ЗМЗ-40905.10", sensor))

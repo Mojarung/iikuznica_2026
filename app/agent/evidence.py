@@ -5,7 +5,8 @@ from pydantic import BaseModel, Field
 
 from app.integrations.ml import diagnosis_conflict
 from app.knowledge.catalog import (
-    MANUALS, ROTATION_AMOUNT, VALVE_TOPIC, YAMZ_236_COLD_CLEARANCE, YAMZ_236_VALVE_PAGES, applicable_engines,
+    MANUALS, ROTATION_AMOUNT, VALVE_TOPIC, YAMZ_236_COLD_CLEARANCE, YAMZ_236_PRESS_FIT_PAGES,
+    YAMZ_236_PRESS_FIT_TOPIC, YAMZ_236_VALVE_PAGES, applicable_engines,
     catalogue_scope_question, matches_reviewed_topic,
     supports_requested_property,
 )
@@ -335,6 +336,25 @@ def conditional_catalogue_reply(engine, question, candidates):
         return {"kind": "evidence", "subject": "catalogue_scope", "text": f"По руководству. «{quote}»",
                 "evidence": [hit]}
     return None
+
+
+def press_fit_conflict_reply(engine, question, candidates):
+    if engine != "ЯМЗ-236М2" or not all(re.search(term, question, re.I) for term in YAMZ_236_PRESS_FIT_TOPIC):
+        return None
+    verified = {(hit["manual_id"], hit["pdf_page"]): hit for hit in candidates
+                if hit.get("verified") and engine in hit["engine_scope"] and hit.get("answer_text")}
+    sources = [verified[key] for key in YAMZ_236_PRESS_FIT_PAGES if key in verified]
+    if len(sources) != len(YAMZ_236_PRESS_FIT_PAGES):
+        return {"kind": "evidence", "text": "Для сверки температуры нужны обе страницы РК, PDF 100 и 225.",
+                "evidence": [source | {"quote": source["text"]} for source in sources]}
+    paragraphs = [source["answer_text"] for source in sources]
+    paragraphs.append("В градусах Цельсия обе страницы указывают 135–185 °C. Диапазоны в кельвинах "
+                      "расходятся. Пересчёту 135–185 °C соответствует диапазон со стр. 100. "
+                      "Перед работой уточните расхождение у производителя для этой сборки.")
+    if re.search(r"гайк|стопор|затяж", question, re.I):
+        paragraphs.append("По РК, стр. 225, после затяжки выступ замковой шайбы отгибают в паз гайки.")
+    return {"kind": "evidence", "text": "\n\n".join(paragraphs),
+            "evidence": [source | {"quote": source["text"]} for source in sources]}
 
 
 def make_reply(engine: str, candidates: list[dict], question: str, automatic=False) -> dict:

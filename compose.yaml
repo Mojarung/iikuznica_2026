@@ -17,9 +17,6 @@ x-app: &app
     REDIS_URL: redis://redis:6379/0
     MOCK_ML_URL: ${MOCK_ML_URL:-http://mock-ml:8000}
     MOCK_TOIR_URL: ${MOCK_TOIR_URL:-http://mock-toir:8000}
-    READER_MODEL: ${READER_MODEL:-}
-    READER_BASE_URL: ${READER_BASE_URL:-}
-    DIALOG_CONTEXT_MODEL: ${DIALOG_CONTEXT_MODEL:-}
     LLM_MODEL: ${LLM_MODEL:-}
     LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434}
     LLM_API_KEY: ${LLM_API_KEY:-}
@@ -35,6 +32,14 @@ services:
     <<: *app
     environment:
       <<: *app-env
+      READER_PROVIDER: ${READER_PROVIDER:-ollama}
+      GIGACHAT_MODEL: ${GIGACHAT_MODEL:-GigaChat-3-Ultra}
+      GIGACHAT_CREDENTIALS: ${GIGACHAT_CREDENTIALS:-}
+      GIGACHAT_SCOPE: ${GIGACHAT_SCOPE:-GIGACHAT_API_PERS}
+      GIGACHAT_CA_PEM: ${GIGACHAT_CA_PEM:-}
+      READER_MODEL: ${READER_MODEL-qwen3.5:4b}
+      READER_BASE_URL: ${READER_BASE_URL:-}
+      DIALOG_CONTEXT_MODEL: ${DIALOG_CONTEXT_MODEL-qwen3.5:4b}
       PHOTO_CHAT_ENABLED: ${PHOTO_CHAT_ENABLED:-0}
       PHOTO_CHAT_MANUAL_ONLY: ${PHOTO_CHAT_MANUAL_ONLY:-0}
       PHOTO_VISION_MODEL: ${PHOTO_VISION_MODEL:-qwen3.5:4b}
@@ -82,6 +87,11 @@ services:
       OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-2}
       OLLAMA_KEEP_ALIVE: 15m
     volumes: ["ollama:/root/.ollama"]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
   mock-ml:
     <<: *mock
     command: ["uvicorn", "mock_ml.app:app", "--host", "0.0.0.0", "--port", "8000"]

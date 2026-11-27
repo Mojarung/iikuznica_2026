@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from app.agent.dialog_context import literals, topics_from_history
+from app.agent.dialog_context import Topic, checked_followup, literals, topics_from_history
 from app.agent.evidence import VALVE_CLEARANCE
 from app.agent import graph as agent_graph
 from app.agent.graph import Agent
@@ -21,6 +21,27 @@ HISTORY = [
     {"role": "assistant", "text": "Обращайтесь."},
     {"role": "user", "kind": "photo", "text": "Снимок"},
 ]
+
+
+def test_numeric_follow_up_compares_the_reported_value_against_the_cited_range():
+    source = SOURCE | {"quote": "Зазор между электродами свечи 0,70–0,85 мм."}
+    topic = Topic("Какой зазор свечи указан?", [source], None)
+    answer, evidence = checked_followup("В записи 1,00 мм. Это внутри диапазона?", topic)
+    assert "1,00 мм выше указанного верхнего предела" in answer
+    assert evidence == [source]
+    assert checked_followup("В записи 1,00 см. Это внутри диапазона?", topic) is None
+
+
+def test_source_request_does_not_reopen_a_page_for_the_previous_subject():
+    state = {
+        "intent": "question", "engine": "ЯМЗ-536", "question": "Где открыть указание про этот конденсат?",
+        "dialog_messages": HISTORY[:2] + [
+            {"role": "user", "text": "Теперь вопрос про конденсат из дренажа насоса."},
+            {"role": "assistant", "text": "Нет подтверждённой страницы.", "evidence": []},
+        ],
+    }
+    reply = Agent(Settings(), None, None).choose(state)["reply"]
+    assert reply["evidence"] == []
 
 
 def context_agent(decision):

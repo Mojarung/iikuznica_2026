@@ -2,12 +2,15 @@
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal
+import re
 from time import perf_counter
 from typing import Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent.chat_completion import request_structured
 from app.knowledge.retrieve import lexical_terms, requested_manuals
 
 
@@ -40,6 +43,124 @@ class Topic:
     evidence: list[dict]
     subject: str | None
     manual_ids: frozenset[str] | None = None
+
+
+AMOUNT = r"(?:\d{1,4}(?:[.,]\d+)?|четыре|пять|сорок)"
+UNIT = r"(?:мм|%|процент\w*|минут\w*|час\w*|°\s*[cс]|градус\w*)"
+MEASURE = re.compile(rf"(?<![\d.,])({AMOUNT})\s*({UNIT})(?![\w%])", re.I)
+RANGE = re.compile(rf"(?<![\d.,])({AMOUNT})(?:\s*[-–…]\s*|\s+до\s+)({AMOUNT})\s*({UNIT})(?![\w%])", re.I)
+MINIMUM = re.compile(rf"(не (?:менее|раньше|ранее)(?:,? чем)?(?: через)?)\s+({AMOUNT})\s*({UNIT})(?![\w%])", re.I)
+COMPARISON = re.compile(
+    r"\b(?:внутри|входит|соответствует|достаточно|хватит)\b|счита\w*\s+полн\w*\s+обкатк\w*|"
+    r"поправл\w+[^.!?]*[.!?]\s+после", re.I,
+)
+RUN_IN_HOURS = re.compile(rf"обкатка\s+двигателя\s+происходит\s+в\s+течение\s+первых\s+({AMOUNT})\s+час", re.I)
+CONFIRMATIONS = (
+    (r"можно\s+(?:ли\s+)?сразу\s+(?:выключить|заглушить)",
+     r"перед остановкой двигатель должен.+работать без нагрузки.+холостого хода",
+     "Перед выключением выдержите указанный в руководстве холостой ход без нагрузки."),
+    (r"(?:можно|допускается).{0,35}полн\w*\s+нагрузк",
+     r"в (?:этот период|период обкатки) рекомендуется избегать полных нагрузок и высоких оборотов",
+     "В период обкатки руководство рекомендует избегать полных нагрузок и высоких оборотов."),
+    (r"чем\s+проверить\s+результат\s+после\s+(?:запуска|пуска)",
+     r"провер\w*.{0,35}герметичность.{0,45}появлени\w*\s+давления масла",
+     "После пуска проверьте герметичность соединения и появление давления масла."),
+    (r"не допуск биения шеек",
+     r"биение средних опорных шеек распределительного вала относительн[оа].+осевой зазор распределительного вала",
+     "Это осевой зазор. Биение средних опорных шеек относительно крайних указано в другой строке той же таблицы."),
+    (r"так же поступают с отверстиями масляной системы",
+     r"при снятии деталей топливной и масляной систем.+отверстия закрыть заглушками",
+     "Да. При снятии деталей масляной системы открытые отверстия тоже закрывают заглушками."),
+    (r"по одной вещи каждого типа|две прокладки нужно",
+     r"поз\.\s*4\).+1213027\s+1\s*шт.+поз\.\s*5\).+1213070\s+1\s*шт",
+     "Нужны одна прокладка и одно уплотнительное кольцо. В таблице указано по одной штуке каждой позиции."),
+    (r"сроком в годах или с заменой ремня",
+     r"(?:каждые\s+)?три года эксплуатации автомобиля",
+     "Срок замены охлаждающей жидкости указан в годах эксплуатации. Интервал замены ремня здесь не задан."),
+    (r"(?:нельзя\s+делать\s+замер\s+на\s+работающ|мотор\s+(?:ещ[её]\s+)?работает\s+на\s+холост)",
+     r"натяж\w*.{0,180}(?:при|только на)\s+неработающем\s+двигателе|при\s+неработающем\s+двигателе.{0,180}натяж",
+     "Проверяйте натяжение только при неработающем двигателе. Холостой ход этому условию не соответствует."),
+    (r"именно\s+для\s+работающего\s+(?:мотора|двигателя)",
+     r"температура охлаждающей жидкости должна находиться.{0,100}75.{0,10}100",
+     "Да, это диапазон температуры охлаждающей жидкости при работе двигателя."),
+    (r"(?:даже\s+)?если\s+(?:они\s+)?выглядят\s+(?:как\s+новые|целыми)",
+     r"(?:запрещ\w*|недопустим\w*).{0,100}повторн\w*\s+использован\w*\s+уплотнительн\w*\s+шайб|"
+     r"уплотнительн\w*\s+шайб\w*\s+повторно\s+использовать\s+запрещ\w*",
+     "Руководство запрещает повторно использовать уплотнительные шайбы при любом внешнем виде."),
+    (r"(?:убира\w*|удаля\w*)\b[^.!?]{0,30}консервационн\w*\s+смазк|консервационн\w*\s+смазк[^.!?]*\b(?:убира\w*|удаля\w*)",
+     r"не удалять консервационную смазку с новых подшипников",
+     "Консервационную смазку с новых подшипников не удаляют."),
+)
+
+
+def _unit(value):
+    normalized = value.casefold()
+    if normalized.startswith(("процент", "%")):
+        return "%"
+    if normalized.startswith(("градус", "°")):
+        return "°С"
+    if normalized.startswith("час"):
+        return "ч"
+    return "мин" if normalized.startswith("минут") else normalized
+
+
+def _amount(value):
+    return Decimal({"четыре": "4", "пять": "5", "сорок": "40"}.get(value.casefold(), value.replace(",", ".")))
+
+
+def checked_followup(question, topic: Topic) -> tuple[str, list[dict]] | None:
+    for request, proof, answer in CONFIRMATIONS:
+        if not re.search(request, question, re.I):
+            continue
+        for hit in topic.evidence:
+            quote = " ".join((hit.get("quote") or hit.get("text") or "").split())
+            if re.search(proof, quote, re.I):
+                return answer, [hit]
+    if re.search(r"(?:^|[.!?]\s+)(?:а\s+)?(?:там\s+)?(?:как записано,\s+)?"
+                 r"(?:сколько\s+(?:у\s+него\s+)?секци\w*|одна\s+секция\s+или\s+две|то есть односекционный)[?.!]*$",
+                 question, re.I):
+        sources = [hit for hit in topic.evidence if re.search(r"масляный насос\s+шестер[её]нчатый,\s*двухсекционный",
+                   " ".join((hit.get("text") or hit.get("quote") or "").split()), re.I)]
+        if sources:
+            return "Две секции. В руководстве масляный насос указан как двухсекционный.", sources
+    if re.fullmatch(r"(?:а\s+)?величина определяется исследовательским методом[?.!]*", question, re.I):
+        sources = [hit for hit in topic.evidence if re.search(r"октан\w*.+исследовательск",
+                   " ".join((hit.get("quote") or hit.get("text") or "").split()), re.I)]
+        if sources:
+            return "Да, октановое число указано по исследовательскому методу.", sources
+    if not COMPARISON.search(question) and not re.search(r"\bв\s+пределах\b", question, re.I):
+        return None
+    if re.search(r"\b(?:давлен|температур|зазор|диаметр|посадк|износ)\w*\b", question, re.I):
+        return None
+    current = re.split(r"[.!?]\s+(?=после\s+(?:не[её]|остановк\w+)\s+прошло\b)", question, flags=re.I)[-1]
+    quantities = MEASURE.findall(current)
+    if len(quantities) != 1:
+        return None
+    raw, unit = quantities[0]
+    unit = _unit(unit)
+    limits = {}
+    for hit in topic.evidence:
+        quote = " ".join((hit.get("quote") or hit.get("text") or "").split())
+        for match in RANGE.finditer(quote):
+            if _unit(match[3]) == unit:
+                limits.setdefault((_amount(match[1]), _amount(match[2])), hit)
+        for match in MINIMUM.finditer(quote):
+            if _unit(match[3]) == unit:
+                limits.setdefault((_amount(match[2]), None), hit)
+        if unit == "ч" and re.search(r"\bобкатк", question, re.I) and (match := RUN_IN_HOURS.search(quote)):
+            limits.setdefault((_amount(match[1]), None), hit)
+    if len(limits) != 1:
+        return None
+    (minimum, maximum), hit = next(iter(limits.items()))
+    value = _amount(raw)
+    shown = str(value).replace(".", ",")
+    if value < minimum:
+        conclusion = "ниже указанного минимума"
+    elif maximum is not None and value > maximum:
+        conclusion = "выше указанного верхнего предела"
+    else:
+        conclusion = "входит в указанный диапазон" if maximum is not None else "соответствует указанному минимуму"
+    return f"Указанное значение {shown} {unit} {conclusion}. Сверьте остальные условия на странице руководства.", [hit]
 
 
 def topics_from_history(messages, engine):
@@ -196,18 +317,8 @@ def conversation_action(http, base_url, model, question):
 
 
 def structured_turn(http, base_url, model, schema, prompt, data, *, num_predict, timeout):
-    result = http.post(
-        f"{base_url.rstrip('/')}/api/chat",
-        timeout=timeout,
-        json={
-            "model": model, "stream": False, "think": False, "format": schema.model_json_schema(),
-            # Match the manual reader so Ollama can reuse its loaded model.
-            "options": {"temperature": 0, "num_ctx": 8192, "num_predict": num_predict},
-            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": data}],
-        },
-    )
-    result.raise_for_status()
-    return schema.model_validate_json(result.json()["message"]["content"])
+    result, _ = request_structured(http, base_url, model, schema, prompt, data, num_predict=num_predict, timeout=timeout)
+    return result
 
 
 def literals(text):

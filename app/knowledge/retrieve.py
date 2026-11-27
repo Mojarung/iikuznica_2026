@@ -201,9 +201,22 @@ def overlap(query_terms, hit):
 
 
 def eligible_passage(hit, question):
+    if not valid_layout(hit):
+        return False
     if hit.get("conditional_engine_scope"):
         return catalogue_scope_question(question)
     return not hit.get("verified") or hit.get("fault_code") == "F01" or matches_reviewed_topic(hit, question)
+
+
+def valid_layout(hit):
+    if hit.get("verified"):
+        return True
+    # On these revisions the text layer merges the instructions with a figure
+    # caption or loses the signs and row layout of a rotated tolerances table.
+    identity = hit.get("manual_id"), hit.get("pdf_page"), hit.get("source_sha256")
+    if identity == ("yamz-236-re", 42, "4268a9519e02a668a826fe6d154de0360f6767015868ca2de7410ba570d73dd1"):
+        return not re.search(r"отвернуть на 3[-–]4 оборота\s+на крышке фильтра", hit.get("text", ""), re.I)
+    return identity != ("yamz-236-rk", 115, "231e067ea9d220dec0ab7629bf19fbbf59d29e01d81e9f3bf5b0b1dee76a141b")
 
 
 def reader_neighbors(anchor, by_page):
@@ -368,7 +381,7 @@ class Knowledge:
         version = self._version(fleet_id, engine)
         if version is None:
             return []
-        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-6-identifiers",
+        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-7-layout",
                        mode, limit, " ".join(question.casefold().split()))
         if manual_ids is not None:
             key_context += (sorted(manuals),)
@@ -468,7 +481,7 @@ class Knowledge:
                 if offset is None:
                     break
         return [hit for hit in candidates if engine in hit["engine_scope"] and hit.get("text")
-                and (hit["manual_id"], hit["pdf_page"], hit["source_sha256"]) in pages]
+                and (hit["manual_id"], hit["pdf_page"], hit["source_sha256"]) in pages and valid_layout(hit)]
 
     def reader_passages(self, fleet_id, engine, hits, question, *, limit=12):
         """Keep ranked anchors, complementary windows and page continuations independently citable."""

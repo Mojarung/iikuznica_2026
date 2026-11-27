@@ -18,7 +18,7 @@ from app.knowledge.catalog import MANUALS, VISUALLY_VERIFIED, applicable_engines
 from app.knowledge.embeddings import MODEL_REVISION
 from app.knowledge.scope_regions import scoped_procedures, shared_procedures, shared_table_fields
 
-EXTRACTOR = "pdfium-lines-v16"
+EXTRACTOR = "pdfium-lines-v17"
 PREPARED = Path(os.getenv("PREPARED_PATH", "prepared"))
 HEADING_LETTERS = re.compile(r"[а-яa-zё]", re.I)
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\u00ad]")
