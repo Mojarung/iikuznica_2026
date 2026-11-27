@@ -109,6 +109,7 @@ export function Mechanic({ profile, vehicles, selection }: {
   const pendingRequest = useRef<AbortController | null>(null);
   const openingSource = useRef<HTMLButtonElement | null>(null);
   const previousSelection = useRef<number | undefined>(undefined);
+  const photoConfirmationHintId = useId();
   const context = vehicles.find((vehicle) => vehicle.vehicle_id === vehicleId);
   const canAttach = photoEnabled && context?.engine_model === "ЯМЗ-536" && Boolean(sessionId);
   const photoIds = dialog?.messages.flatMap(message =>
@@ -499,7 +500,10 @@ export function Mechanic({ profile, vehicles, selection }: {
               {canAttach && message.role === "assistant" && message.photo_stage === "confirm_candidate" &&
                 (message.photo_id !== lastPhoto ? <small>Осмотр продолжен по новому фото</small> :
                   !photoDecision && <div className="chat-photo-actions">
-                    <button type="button" disabled={locked || dialog.pending}
+                    <p id={photoConfirmationHintId}>
+                      Подтверждение относится к двигателю {context?.engine_model} машины {dialog.vehicle_id}. Чтобы переснять, нажмите «Добавить фото».
+                    </p>
+                    <button type="button" disabled={locked || dialog.pending} aria-describedby={photoConfirmationHintId}
                       onClick={() => void act("photo", undefined, { kind: "decision", id: lastPhoto!, decision: "confirmed" })}>Подтвердить насос</button>
                     <button type="button" disabled={locked || dialog.pending}
                       onClick={() => void act("photo", undefined, { kind: "decision", id: lastPhoto!, decision: "rejected" })}>Другой узел</button>
