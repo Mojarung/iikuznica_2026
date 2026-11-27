@@ -32,6 +32,21 @@ def test_numeric_follow_up_compares_the_reported_value_against_the_cited_range()
     assert checked_followup("В записи 1,00 см. Это внутри диапазона?", topic) is None
 
 
+@pytest.mark.parametrize("reading", ["-0,75", "−0,75", "− 0,75", "минус 0,75"])
+def test_negative_measurement_is_not_compared_as_positive(reading):
+    source = SOURCE | {"quote": "Зазор между электродами свечи 0,70–0,85 мм."}
+    topic = Topic("Какой зазор свечи указан?", [source], None)
+    answer, evidence = checked_followup(f"Повторный замер {reading} мм. Это внутри диапазона?", topic)
+    assert "-0,75 мм ниже указанного минимума" in answer
+    assert evidence == [source]
+
+
+def test_measured_interval_is_not_compared_as_one_signed_value():
+    source = SOURCE | {"quote": "Зазор между электродами свечи 0,70–0,85 мм."}
+    topic = Topic("Какой зазор свечи указан?", [source], None)
+    assert checked_followup("Получилось 0,60 - 0,80 мм. Это внутри диапазона?", topic) is None
+
+
 def test_source_request_does_not_reopen_a_page_for_the_previous_subject():
     state = {
         "intent": "question", "engine": "ЯМЗ-536", "question": "Где открыть указание про этот конденсат?",
