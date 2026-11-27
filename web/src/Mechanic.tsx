@@ -334,7 +334,7 @@ export function Mechanic({ profile, vehicles, selection }: {
     if (photo) {
       setPhotoError("");
       setPhotoRetry(undefined);
-      const label = { upload: "Осматриваю фото", result: "Сохраняю результат", decision: "Проверяю руководство" };
+      const label = { upload: "Загружаю фото", result: "Сохраняю результат", decision: "Проверяю руководство" };
       setPhotoStatus(label[photo.kind]);
       follow.current = true;
     }

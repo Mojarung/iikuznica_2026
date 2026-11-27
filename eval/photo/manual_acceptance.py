@@ -71,8 +71,12 @@ class Acceptance:
         confirmed = self.call("POST", photo_path + "/confirmation", 200, payload={
             "version": first["version"], "decision": "confirmed",
         })
-        if [item["pdf_page"] for item in confirmed["messages"][-1].get("evidence", [])] != [162]:
+        sources = confirmed["messages"][-1].get("evidence", [])
+        if [item["pdf_page"] for item in sources] != [162] or sources[0].get("verified") is not True:
             raise ValueError("Expected verified PDF 162 after manual confirmation")
+        page = self.call("GET", f"{route}/sources/{sources[0]['source_id']}/page", 200)
+        if "image_sha256" not in page:
+            raise ValueError("PDF page preview did not render")
         result = {"version": confirmed["version"], "result_id": str(uuid4()), "finding": "unclear",
                   "text": "По снятой помпе не могу подтвердить источник следа."}
         recorded = self.call("POST", photo_path + "/results", 200, payload=result)

@@ -23,5 +23,6 @@ class Settings:
     reader_base_url: str | None = field(default_factory=lambda: os.getenv("READER_BASE_URL") or None)
     dialog_context_model: str | None = field(default_factory=lambda: os.getenv("DIALOG_CONTEXT_MODEL") or None)
     photo_chat_enabled: bool = field(default_factory=lambda: os.getenv("PHOTO_CHAT_ENABLED") == "1")
+    photo_chat_manual_only: bool = field(default_factory=lambda: os.getenv("PHOTO_CHAT_MANUAL_ONLY") == "1")
     photo_vision_model: str = field(default_factory=lambda: os.getenv("PHOTO_VISION_MODEL", "qwen3.5:4b"))
     photo_vision_base_url: str = field(default_factory=lambda: os.getenv("PHOTO_VISION_BASE_URL", "http://ollama:11434"))
