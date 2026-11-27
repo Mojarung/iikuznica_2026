@@ -3,6 +3,7 @@ from unicodedata import normalize
 
 from pydantic import BaseModel, Field
 
+from app.agent.limitations import TRAVEL_SELF_PROPELLED
 from app.integrations.ml import diagnosis_conflict
 from app.knowledge.catalog import (
     MANUALS, ROTATION_AMOUNT, VALVE_TOPIC, YAMZ_236_COLD_CLEARANCE, YAMZ_236_PRESS_FIT_PAGES,
@@ -25,7 +26,7 @@ NO_TICKET_EVIDENCE = (
 CONFIDENCE_MINIMUM = 0.50
 
 TRAVEL = re.compile(
-    r"перег(?:он|нат|н[ая])|доехать|самоход|своим ходом|выпуск.{0,12}лини|"
+    rf"перег(?:он|нат|н[ая])|доехать|самоход|{TRAVEL_SELF_PROPELLED}|выпуск.{{0,12}}лини|"
     r"можно\s+(?:ли\s+)?(?:ездить|ехать|выезжать|выехать)|"
     r"выпустить\s+(?:машину\s+)?(?:на\s+линию|в\s+рейс)|"
     r"(?:можно|нельзя|безопасно|допустим\w*|запрещ\w*)\b.{0,30}эксплуатац|"
