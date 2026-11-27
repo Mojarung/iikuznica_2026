@@ -181,6 +181,75 @@ test.describe("Фотоосмотр через браузер и реальны�
     await expect(page.getByRole("button", { name: "Добавить фото", exact: true })).toHaveCount(0);
   });
 
+  test("новый осмотр не наследует несохранённый результат после отказа", async ({ page }) => {
+    test.skip(live || manual, "Controlled branch checks use the HTTP fixture");
+    await startChat(page);
+    const log = page.getByRole("log");
+    const photoInput = page.getByLabel("Файл для фотоосмотра");
+    const sendPhoto = page.getByRole("button", { name: "Отправить на фотоосмотр" });
+    const resultMode = page.getByRole("checkbox", { name: "Результат осмотра" });
+    const finding = page.getByLabel("Что подтверждено");
+
+    async function upload(caption: string, linked = false) {
+      await photoInput.setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
+      if (linked) await page.getByRole("checkbox", { name: "Это тот же насос" }).check();
+      await page.getByRole("textbox", { name: "Заметка к снимку" }).fill(caption);
+      const response = page.waitForResponse(item => item.url().endsWith("/photo-messages"));
+      await sendPhoto.click();
+      await expect(log.getByText(caption, { exact: true })).toBeVisible();
+      return (await response).json();
+    }
+
+    async function confirmPump() {
+      const response = page.waitForResponse(item => item.url().endsWith("/confirmation"));
+      await page.getByRole("button", { name: "Подтвердить насос" }).click();
+      const confirmed = await (await response).json();
+      return confirmed.photo_inspection.confirmed_step.photo_id;
+    }
+
+    await upload("Первый насос.");
+    const firstRoot = await confirmPump();
+    await resultMode.check();
+    await finding.selectOption("coolant_from_drain");
+
+    await photoInput.setInputFiles({ name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from("invalid") });
+    const failed = page.waitForResponse(item => item.url().endsWith("/photo-messages"));
+    await sendPhoto.click();
+    expect((await failed).status()).toBe(422);
+    await page.getByRole("button", { name: "Убрать", exact: true }).click();
+    await resultMode.check();
+    await expect(finding).toHaveValue("coolant_from_drain");
+
+    await upload("Пробный общий план.");
+    await page.getByRole("button", { name: "Другой узел" }).click();
+    await expect(log.getByRole("button", { name: "Добавить новое фото" })).toBeVisible();
+
+    const note = "Нижнее дренажное отверстие осталось вне кадра.";
+    await upload(note);
+    const newRoot = await confirmPump();
+    expect(newRoot).not.toBe(firstRoot);
+    await expect(resultMode).not.toBeChecked();
+    await resultMode.check();
+    await expect(finding).toHaveValue("unclear");
+    await page.getByRole("textbox", { name: "Результат осмотра" }).fill(note);
+    const result = page.waitForResponse(item => item.url().endsWith("/results"));
+    await page.getByRole("button", { name: "Отправить", exact: true }).click();
+    const saved = await result;
+    expect(saved.request().postDataJSON().finding).toBe("unclear");
+    expect((await saved.json()).messages.at(-1).evidence.map((item: { pdf_page: number }) => item.pdf_page)).toEqual([162]);
+    await expect(log.getByText(note, { exact: true })).toHaveCount(2);
+
+    await page.reload();
+    await expect(log.getByText(/PDF 162/).last()).toBeVisible();
+    await expect(log.getByText(/PDF 223/)).toHaveCount(0);
+    await resultMode.check();
+    await finding.selectOption("dry_trace");
+    const followup = await upload("Другой ракурс того же насоса.", true);
+    expect(followup.photo_inspection.confirmed_step.photo_id).toBe(newRoot);
+    await resultMode.check();
+    await expect(finding).toHaveValue("dry_trace");
+  });
+
   test("вставляет скриншот в черновик и открывает выбор файла со скрепки", async ({ page, context }) => {
     test.skip(live || manual, "The photo upload branch uses the HTTP fixture");
     await startChat(page);
