@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agent.dialog_context import decide, literals, topics_from_history
+from app.agent.dialog_context import conversation_action, decide, literals, topics_from_history
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
     VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
@@ -44,6 +44,15 @@ DIAGNOSIS_REQUEST = re.compile(
     r"(?:текущей|выбранной|этой)\s+проверки))?\s*[.!?]*$", re.I,
 )
 VALVE_QUERY = "Проверка и регулировка теплового зазора клапанов"
+CONVERSATION_REPLIES = {
+    "greeting": "Здравствуйте! Чем помочь с выбранной машиной?",
+    "thanks": "Пожалуйста.",
+    "capability": (
+        "Помогу найти норму, описание узла или порядок проверки в руководстве к выбранному двигателю. "
+        "Акустический результат можно посмотреть в карточке проверки."
+    ),
+    "farewell": "До связи.",
+}
 
 
 class Turn(TypedDict, total=False):
@@ -141,13 +150,33 @@ class Agent:
         elif DIAGNOSIS_REQUEST.search(question):
             requested = "diagnose"
         if requested == "search_manuals":
-            route = self.route_with_context(state)
+            route = self.route_conversation(state) or self.route_with_context(state)
             if route:
                 return route
         selection = self.choose_with_model(state, requested) if self.selector else {"model_status": "disabled"}
         if "tool" in selection:
             return selection
         return {**selection, "tool": requested, "search_question": question}
+
+    def route_conversation(self, state: Turn) -> dict | None:
+        model = self.settings.dialog_context_model
+        if not model or not self.model_slots.acquire(blocking=False):
+            return None
+        base = self.settings.reader_base_url or self.settings.llm_base_url or "http://127.0.0.1:11434"
+        try:
+            action = conversation_action(self.http, base, model, state["question"])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.info("conversation_route_unavailable trace_id=%s error=%s",
+                     state.get("trace_id"), type(exc).__name__)
+            return None
+        finally:
+            self.model_slots.release()
+        if action in CONVERSATION_REPLIES:
+            log.info("conversation_route trace_id=%s action=%s", state.get("trace_id"), action)
+            return {"tool": "refuse", "reply": {
+                "kind": "conversation", "evidence": [], "text": CONVERSATION_REPLIES[action],
+            }}
+        return None
 
     def route_with_context(self, state: Turn) -> dict | None:
         model = self.settings.dialog_context_model

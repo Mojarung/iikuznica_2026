@@ -28,11 +28,50 @@ def context_agent(decision):
         assert request.url.path == "/api/chat"
         data = json.loads(request.content)
         assert data["options"]["num_ctx"] == 8192
+        if "action" in data["format"]["properties"]:
+            return httpx.Response(200, json={"message": {"content": '{"action":"request"}'}})
         payload = json.loads(data["messages"][1]["content"])
         assert payload["previous_topics_newest_first"][0]["question"] == HISTORY[0]["text"]
         return httpx.Response(200, json={"message": {"content": json.dumps(decision)}})
 
     return Agent(Settings(dialog_context_model="fixture"), httpx.Client(transport=httpx.MockTransport(complete)), None)
+
+
+@pytest.mark.parametrize(("question", "action", "reply"), [
+    ("Привет!", "greeting", "Здравствуйте!"),
+    ("Спасибо за помощь.", "thanks", "Пожалуйста."),
+    ("Что умеет этот чат?", "capability", "Помогу найти норму"),
+    ("Пока, до завтра.", "farewell", "До связи."),
+])
+def test_standalone_conversation_is_answered_without_manual_lookup(question, action, reply):
+    def complete(request):
+        data = json.loads(request.content)
+        assert data["format"]["required"] == ["action"]
+        assert data["messages"][1]["content"] == question
+        return httpx.Response(200, json={"message": {"content": json.dumps({"action": action})}})
+
+    with httpx.Client(transport=httpx.MockTransport(complete)) as client:
+        agent = Agent(Settings(dialog_context_model="fixture"), client, None)
+        result = agent.turn("question", engine="ЯМЗ-536", question=question)
+    assert result["reply"]["kind"] == "conversation"
+    assert result["reply"]["text"].startswith(reply)
+    assert result["reply"]["evidence"] == []
+
+
+@pytest.mark.parametrize("content", ['{"action":"request"}', '{"action":"search"}'])
+def test_conversation_gate_keeps_a_technical_request_verbatim(content):
+    question = "Спасибо. Какой допустим тепловой зазор в мм?"
+
+    def complete(request):
+        data = json.loads(request.content)
+        assert data["messages"][1]["content"] == question
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(complete)) as client:
+        agent = Agent(Settings(dialog_context_model="fixture"), client, None)
+        route = agent.choose({"intent": "question", "engine": "ЯМЗ-536", "question": question})
+    assert route["tool"] == "search_manuals"
+    assert route["search_question"] == question
 
 
 def test_context_source_uses_scoped_history_across_chat_and_photo():
