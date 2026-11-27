@@ -116,6 +116,29 @@ def test_unknown_anchor_cannot_reuse_a_source():
     }) is None
 
 
+def test_source_request_keeps_only_the_requested_manual_type():
+    agent = context_agent({"mode": "source", "anchor": 1})
+    state = {"engine": "ЯМЗ-536", "question": "Открой страницу из РК", "dialog_messages": HISTORY}
+    assert agent.route_with_context(state) is None
+
+    repair_source = SOURCE | {"source_id": "repair-page", "manual_id": "yamz-536-rk", "pdf_page": 327}
+    history = [HISTORY[0], HISTORY[1] | {"evidence": [SOURCE, repair_source]}]
+    route = agent.route_with_context(state | {"dialog_messages": history})
+    assert route["reply"]["evidence"] == [repair_source]
+
+
+def test_follow_up_rewrite_preserves_the_requested_manual_type():
+    question = "А 0,34 мм по РК допускается?"
+    agent = context_agent({
+        "mode": "follow_up", "anchor": 1, "query": "А для зазора клапанов 0,34 мм допускается?",
+    })
+    result = agent.route_with_context({
+        "engine": "ЯМЗ-536", "question": question, "dialog_messages": HISTORY,
+    })
+    assert result["search_question"] == question
+    assert result["context_evidence"] == []
+
+
 def test_rewrite_cannot_drop_spelled_quantity_or_swap_unit():
     assert literals("А пятидесяти часов хватит?") == literals(
         "Хватит ли пятидесяти часов для обкатки двигателя?"
