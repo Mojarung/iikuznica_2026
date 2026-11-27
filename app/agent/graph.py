@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agent.dialog_context import conversation_action, decide, literals, topics_from_history
+from app.agent.dialog_context import conversation_action, decide, literals, previous_reference, topics_from_history
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
     VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
@@ -30,7 +30,7 @@ from app.knowledge.extract_norm import (
     extract_spring_dimensions_reply, extract_starter_specs_reply, positioned_parts_request,
 )
 from app.knowledge.procedure import procedure_reply
-from app.knowledge.retrieve import descriptive_table_answer, lexical_terms, requested_manuals
+from app.knowledge.retrieve import descriptive_table_answer, lexical_terms, requested_manuals, topical_question
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
 TICKET_REQUEST = re.compile(
@@ -188,13 +188,28 @@ class Agent:
         base = self.settings.reader_base_url or self.settings.llm_base_url or "http://127.0.0.1:11434"
         question = state["question"]
         try:
+            context_deadline = perf_counter() + 10
             decision = decide(self.http, base, model, question, topics)
+            remaining = context_deadline - perf_counter()
+            topic = None
+            if decision.mode == "standalone" and remaining >= 1:
+                topic = previous_reference(self.http, base, model, question, topics, timeout=min(4, remaining))
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             log.info("dialog_context_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
             return None
         finally:
             self.model_slots.release()
         log.info("dialog_context trace_id=%s mode=%s", state.get("trace_id"), decision.mode)
+        if topic:
+            manuals = requested_manuals(question)
+            previous_question = topic.question if manuals is None else topical_question(topic.question)
+            evidence = topic.evidence if manuals is None else [
+                item for item in topic.evidence if item.get("manual_id") in manuals
+            ]
+            query = previous_question + "\n" + question
+            log.info("dialog_reference_recovered trace_id=%s", state.get("trace_id"))
+            return {"tool": "search_manuals", "search_question": query, "context_question": query,
+                    "context_evidence": evidence}
         if decision.mode == "clarify" and len(topics) >= 2:
             return {"tool": "refuse", "reply": {
                 "kind": "evidence", "evidence": [],

@@ -289,3 +289,45 @@ def test_resolved_reference_is_used_for_search_and_not_for_the_procedure_guard(m
     assert searched == [resolved]
     assert reviewed == [original]
     assert result["reply"]["evidence"] == []
+
+
+def test_second_context_pass_uses_server_history_as_a_search_reference():
+    question = "А спустя час уже можно?"
+    calls = []
+
+    def respond(request):
+        data = json.loads(request.content)
+        properties = data["format"]["properties"]
+        payload = json.loads(data["messages"][-1]["content"])
+        if "mode" in properties:
+            calls.append("mode")
+            assert payload["question"] == question
+            result = {"mode": "standalone"}
+        else:
+            calls.append("reference")
+            assert payload["last_turn"] == question
+            assert payload["previous_topics_newest_first"][0]["question"] == HISTORY[0]["text"]
+            result = {"action": "use_previous", "topic_id": 1}
+        return httpx.Response(200, json={"message": {"content": json.dumps(result)}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        agent = Agent(Settings(dialog_context_model="fixture"), client, None)
+        route = agent.route_with_context({
+            "engine": "ЯМЗ-536", "question": question, "dialog_messages": HISTORY,
+        })
+    assert calls == ["mode", "reference"]
+    assert route["search_question"] == HISTORY[0]["text"] + "\n" + question
+    assert route["context_evidence"] == [SOURCE]
+
+
+def test_second_context_pass_skips_an_exhausted_budget(monkeypatch):
+    from app.agent.dialog_context import Decision
+
+    clock = iter((0, 10))
+    monkeypatch.setattr(agent_graph, "perf_counter", lambda: next(clock))
+    monkeypatch.setattr(agent_graph, "decide", lambda *args: Decision(mode="standalone"))
+    monkeypatch.setattr(agent_graph, "previous_reference", lambda *args, **kwargs: pytest.fail("Budget exhausted"))
+    agent = Agent(Settings(dialog_context_model="fixture"), None, None)
+    assert agent.route_with_context({
+        "engine": "ЯМЗ-536", "question": "А спустя час уже можно?", "dialog_messages": HISTORY,
+    }) is None
