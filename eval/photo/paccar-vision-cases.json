@@ -1,0 +1,63 @@
+{
+  "SB-10056296-6465": {
+    "url": "https://static.nhtsa.gov/odi/tsbs/2014/SB-10056296-6465.pdf#page=2",
+    "page": 2,
+    "sha256": "2b11f276c100b2af4bb6b893998051cef09e19c4d4fc0b4ea273c2a3e6b183ec",
+    "cases": [
+      {
+        "id": "paccar-type-i",
+        "crop": [
+          79,
+          471,
+          295,
+          625
+        ],
+        "expected": "ambiguous",
+        "source_label": "Classification I: Wetness/discoloration",
+        "visible_cue": "Ржаво-оранжевое пятно на выступе над шкивом, отдельная висящая капля неразличима.",
+        "visible_limit": "Фактуру и влажность пятна по одному кадру надёжно определить нельзя.",
+        "jpeg_size": [
+          216,
+          154
+        ],
+        "jpeg_sha256": "4a082105c41aa1b725aeb67189a9418738a875aadaebe05526e470398f78349d"
+      },
+      {
+        "id": "paccar-type-ii",
+        "crop": [
+          300,
+          471,
+          516,
+          625
+        ],
+        "expected": "liquid",
+        "source_label": "Classification II: Drop build-up",
+        "visible_cue": "Красноватая капля или вытянутый свисающий след на нижней кромке рядом со шкивом.",
+        "visible_limit": "Один кадр не показывает появления новых капель.",
+        "jpeg_size": [
+          216,
+          154
+        ],
+        "jpeg_sha256": "67d6028525f4c0e0e04d391fc154599894aa46757d840843f8a013e360e81de8"
+      },
+      {
+        "id": "paccar-type-iii",
+        "crop": [
+          520,
+          471,
+          736,
+          626
+        ],
+        "expected": "liquid",
+        "source_label": "Classification III: Continual dripping",
+        "visible_cue": "Красноватая влага на кромке детали и отдельные каплевидные участки ниже.",
+        "visible_limit": "Продолжающееся капание подтверждает подпись источника. Фото не доказывает длительность или частоту.",
+        "jpeg_size": [
+          216,
+          155
+        ],
+        "jpeg_sha256": "e8269738500fea366e9a493363418f39a6d8e7813368438f74502bc6c295032c"
+      }
+    ]
+  }
+}

@@ -65,7 +65,12 @@ def prepare_images(manifest, pdf_dir):
             image = rendered.crop(case["crop"])
             output = BytesIO()
             image.save(output, "JPEG", quality=82)
-            yield case, entry["url"], output.getvalue()
+            jpeg = output.getvalue()
+            if "jpeg_size" in case and list(image.size) != case["jpeg_size"]:
+                raise ValueError(f"Unexpected crop dimensions for {case['id']}")
+            if "jpeg_sha256" in case and sha256(jpeg).hexdigest() != case["jpeg_sha256"]:
+                raise ValueError(f"Unexpected JPEG digest for {case['id']}")
+            yield case, entry["url"], jpeg
 
 
 def evaluate(client, base_url, model, variant, jpeg):
@@ -100,10 +105,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pdf-dir", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--manifest", type=Path, default=MANIFEST)
+    parser.add_argument("--prepare-only", action="store_true", help="Verify images and write metadata without Ollama")
     parser.add_argument("--ollama", default="http://127.0.0.1:21438")
     parser.add_argument("--model", default="qwen3.5:4b")
     args = parser.parse_args()
-    frames = list(prepare_images(json.loads(MANIFEST.read_text()), args.pdf_dir))
+    frames = list(prepare_images(json.loads(args.manifest.read_text()), args.pdf_dir))
+    if args.prepare_only:
+        with args.output.open("x") as reports:
+            for case, source, jpeg in frames:
+                row = case | {"source": source, "input_sha256": sha256(jpeg).hexdigest()}
+                reports.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return
     base_url = args.ollama.rstrip("/")
     with httpx.Client(timeout=30, trust_env=False) as client, args.output.open("x") as reports:
         version = client.get(base_url + "/api/version")
