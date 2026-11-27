@@ -6,6 +6,7 @@ import httpx
 
 from app.agent.graph import Agent
 from app.config import Settings
+from app.integrations import observation
 from app.integrations.observation import UNKNOWN_DESCRIPTION, public_history, public_observation
 
 
@@ -39,8 +40,10 @@ def test_unreviewed_mock_text_stays_out_of_answers_and_saved_view(sessions, sess
     assert messages[0]["text"] == historic
 
 
-def test_normal_mock_observation_survives_and_unknown_title_is_replaced(sessions):
+def test_normal_mock_observation_survives_and_unknown_title_is_replaced(sessions, monkeypatch):
     raw = sessions["S-0083"]
+    reviewed = (raw["status"], raw["anomaly_type"], raw["description"])
+    monkeypatch.setattr(observation, "reviewed_descriptions", lambda: frozenset({reviewed}))
     assert public_observation(raw) == raw
     new_producer = raw | {"model_version": "new-model", "anomaly_title": "Внешнее описание"}
     result = public_observation(new_producer)
