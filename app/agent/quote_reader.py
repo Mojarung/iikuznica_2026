@@ -17,6 +17,10 @@ from app.knowledge.retrieve import evidence_text, figure_legend_matches, lexical
 # Some PDF Symbol fonts expose plus-minus as a private-use codepoint.
 PDF_SYMBOLS = str.maketrans({"\uf0b1": "±"})
 TOLERANCE_SIGNS = ("±", "∓")
+GEAR = re.compile(r"\b(перв|втор|трет|четверт|пят|шест|прям|задн)[а-яё]*\s+передач\w*", re.I)
+IDLING = re.compile(r"\bхолост\w*\s+(?:ход\w*|оборот\w*)", re.I)
+TORQUE_INTRO = re.compile(r"\b(?:затяжк\w*\s+)?моментом\s*$", re.I)
+TORQUE_VALUE = re.compile(r"\s*(?:М\w*\s*=\s*)?\d[^\r\n]{0,50}?\b(?:Н|кгс)\s*[·⋅.\s]?\s*м\b", re.I)
 
 
 def quote_text(quotes):
@@ -93,7 +97,12 @@ def render_selection(engine, question, fragments, selection):
         lines = hit["text"].splitlines()
         if not 1 <= span.first <= span.last <= len(lines):
             return None
-        quote = "\n".join(lines[span.first - 1:span.last]).strip()
+        last = span.last
+        if TORQUE_INTRO.search(lines[last - 1]):
+            if last == len(lines) or not TORQUE_VALUE.match(lines[last]):
+                return None
+            last += 1
+        quote = "\n".join(lines[span.first - 1:last]).strip()
         if not quote or len(quote) > 1400 or engine not in hit["engine_scope"]:
             return None
         if not figure_legend_matches(question, quote, hit["text"]):
@@ -105,11 +114,11 @@ def render_selection(engine, question, fragments, selection):
             return None
         source_id = hit["source_id"]
         if source_id not in evidence:
-            evidence[source_id] = hit | {"quote": quote, "quoted_lines": [span.first, span.last]}
+            evidence[source_id] = hit | {"quote": quote, "quoted_lines": [span.first, last]}
         else:
             previous = evidence[source_id]
-            first, last = previous["quoted_lines"]
-            first, last = min(first, span.first), max(last, span.last)
+            first, previous_last = previous["quoted_lines"]
+            first, last = min(first, span.first), max(previous_last, last)
             previous["quoted_lines"] = [first, last]
             previous["quote"] = "\n".join(lines[first - 1:last]).strip()
         if quote not in quotes:
@@ -422,6 +431,11 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
         tail = following.partition("\n")[0]
         if tail.lstrip().translate(PDF_SYMBOLS).startswith(TOLERANCE_SIGNS):
             quote += tail
+        if TORQUE_INTRO.search(quote):
+            value = TORQUE_VALUE.match(following)
+            if not value:
+                return None
+            quote += value[0]
         if not figure_legend_matches(question, quote, hit["text"]):
             return None
         manual = MANUALS.get(hit.get("manual_id"))
@@ -439,6 +453,11 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
     # Viewer highlights may span the gap between citations. Unselected intervening
     # text must never license an extra number, material grade or requested property.
     quotes = " ".join(exact_quotes)
+    if (set(GEAR.findall(selection.answer.casefold().replace("ё", "е")))
+            - set(GEAR.findall(quotes.casefold().replace("ё", "е")))):
+        return None
+    if IDLING.search(selection.answer) and not IDLING.search(quotes):
+        return None
     if not standards_match_operation(selection.answer, question, exact_quotes):
         return None
     def numbers(value):

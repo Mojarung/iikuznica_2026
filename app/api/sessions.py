@@ -239,6 +239,86 @@ COMPARE = re.compile(
     r"как\s+изменилась\s+оценка)", re.I,
 )
 SESSION_CODE = re.compile(r"\bS-\d+\b", re.I)
+RECORD_REFERENCE = re.compile(
+    r"\b(?:выбранн\w*|текущ\w*|открыт\w*|эт(?:а|ой|у|о|ом)|стар\w*)\s+(?:акустическ\w*\s+)?"
+    r"(?:запис\w*|проверк\w*|замер\w*|звук\w*)\b|\bпо\s+(?:этой\s+)?запис\w*\b", re.I,
+)
+RECORD_PROPERTY = re.compile(
+    r"\b(?:результат\w*|аномали\w*|уверенност\w*|качеств\w*|помех\w*|пригод\w*|"
+    r"запис\w*\s+можно\s+доверять|что\s+(?:вышло|получилось|видно|(?:можно\s+)?передать|(?:мне\s+)?(?:сейчас\s+)?сделать)|"
+    r"на\s+что\s+обратить\s+внимание|повод\s+для\s+внимания|насколько\s+чист\w*)\b", re.I,
+)
+RECORD_BOUNDARY = re.compile(
+    r"\b(?:руководств\w*|регламент\w*|норматив\w*|пдф|pdf|допуск\w*|выпус\w*|"
+    r"перегна\w*|рейс\w*|вчера|акт\w*|фото\w*)\b", re.I,
+)
+RECORD_FOLLOWUP = re.compile(
+    r"^(?:а\s+|и\s+|так\s+)?(?:там\b|запис\w*\b|насколько\b|какая\b|"
+    r"что\s+(?:(?:мне\s+)?(?:сейчас\s+)?сделать|(?:можно\s+)?передать)\b|по\s+этой\s+старой\s+записи\b)", re.I,
+)
+RECORD_REPAIR_INFERENCE = re.compile(r"\bиз\s+(?:этого|записи|заключения)\b[^.!?]*\b(?:замен\w*|менять)\b", re.I)
+RECORD_FAULT_INFERENCE = re.compile(r"\b(?:вероятн\w*|определить)\b[^.!?]*\bпо\s+одному\s+звуку\b", re.I)
+
+
+def selected_record_reply(conn, row, question):
+    repair_inference = bool(RECORD_REPAIR_INFERENCE.search(question))
+    if (RECORD_BOUNDARY.search(question) or mentioned_engines(question) - {row["engine"]}
+            or (not repair_inference and re.search(r"\bзамен\w*\b", question, re.I))):
+        return None
+    other = SESSION_CODE.search(question)
+    noise_question = row["diagnosis"] and re.fullmatch(r"что\s+(?:там\s+)?за\s+шум[?.!]*", question, re.I)
+    referenced = other or RECORD_REFERENCE.search(question) or noise_question
+    fault_inference = RECORD_FAULT_INFERENCE.search(question)
+    if not referenced and (repair_inference or fault_inference or RECORD_FOLLOWUP.search(question)):
+        # An intervening technical answer ends the discussion of the recording.
+        previous = [message for message in reversed(row["messages"])
+                    if message["role"] == "assistant" and message.get("kind") not in {"photo", "conversation"}]
+        for message in previous[:2]:
+            if message.get("evidence"):
+                break
+            if message.get("record_session_id") == row["session_id"]:
+                referenced = True
+                break
+    current_state = re.search(r"\bстар\w*\s+запис\w*\b.*\bсейчас\b", question, re.I)
+    if not referenced or not (RECORD_PROPERTY.search(question) or current_state or repair_inference
+                              or fault_inference or noise_question):
+        return None
+    session_id = row["session_id"]
+    if other and other.group().upper() != session_id:
+        return {"kind": "history", "text": f"Сейчас выбрана проверка {session_id}. "
+                    f"Для просмотра {other.group().upper()} выберите её в истории этой машины."}
+    if current_state:
+        return {"kind": "history", "record_session_id": session_id,
+                "text": "Старая запись не подтверждает текущее состояние узла. "
+                        "Для текущей оценки нужна новая акустическая проверка или очная дефектовка."}
+    if repair_inference:
+        return {"kind": "history", "record_session_id": session_id,
+                "text": "Акустическая запись сама по себе не обосновывает замену детали. "
+                        "Повторите замер при помехах и проверьте узел очно до решения о ремонте."}
+    result = row["diagnosis"]
+    if result is None:
+        result = conn.execute(
+            """SELECT fixture FROM vehicle_sessions
+               WHERE fleet_id = %s AND vehicle_id = %s AND session_id = %s""",
+            (row["fleet_id"], row["vehicle_id"], session_id),
+        ).fetchone()["fixture"]
+    result = public_observation(result)
+    quality = {"good": "хорошее", "warning": "запись с помехами", "bad": "непригодная запись"}
+    confidence = result.get("confidence")
+    status = {"normal": "норма, аномалия не выявлена", "anomaly": "выявлено отклонение",
+              "check_failed": "проверка не состоялась"}[result["status"]]
+    text = f"Проверка {session_id}. Результат модели — {status}. Качество — {quality[result['signal_quality']]}."
+    text += (" Численная уверенность отсутствует." if confidence is None else
+             f" Уверенность модели — {confidence:.2f}.".replace(".", ",", 1))
+    if reason := unusable_diagnosis_reason(result, row["engine"], row["fuel"]):
+        text += f" {reason}"
+    elif result["status"] == "anomaly" and result.get("anomaly_title"):
+        text += f" Рабочая гипотеза по записи — {result['anomaly_title']}. Нужна очная проверка узла."
+    if re.search(r"\bчто\s+(?:можно\s+)?передать\b", question, re.I):
+        text += " Передайте механику номер проверки и её результат с оговоркой о качестве записи."
+    if fault_inference:
+        text += " Вероятность поломки отдельной детали по одному звуку подтвердить нельзя."
+    return {"kind": "history", "text": text, "record_session_id": session_id}
 
 
 def history_reply(conn, row, question):
@@ -288,7 +368,7 @@ def run_turn(
         history = None
         if is_question:
             with app.state.pool.connection() as conn:
-                history = history_reply(conn, row, body.question)
+                history = history_reply(conn, row, body.question) or selected_record_reply(conn, row, body.question)
         if history:
             result = {"reply": history, "tool": "history"}
         else:

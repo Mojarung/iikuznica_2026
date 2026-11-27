@@ -58,6 +58,25 @@ def test_each_subquestion_retrieves_and_cites_its_own_reviewed_passage():
     assert first["answer_text"] in reply["text"] and second["answer_text"] in reply["text"]
 
 
+def test_explicit_manual_still_applies_to_each_part_of_a_compound_question():
+    class Manuals:
+        def search(self, fleet, engine, query, **scope):
+            assert "yamz-236-rk" in scope["manual_ids"]
+            assert "yamz-236-re" not in scope["manual_ids"]
+            return [{
+                "source_id": "other-manual", "manual_id": "yamz-236-re", "engine_scope": [engine],
+                "verified": True, "topics": ["крышк"], "answer_text": "Снимите крышку.",
+            }]
+
+    question = "Как снять крышку и чем смазать уплотнение по РК?"
+    with httpx.Client() as http:
+        agent = Agent(Settings(llm_model=None), http, Manuals())
+        answers = agent.answer_parts(
+            {"fleet_id": "demo", "engine": "ЯМЗ-236М2"}, question_parts(question), [], question, {},
+        )
+    assert answers == [None, None]
+
+
 def test_location_in_reviewed_limit_also_answers_the_elliptical_followup():
     source = dict(source_id="sled", engine_scope=["ЯМЗ-536"], verified=True,
                   topics=["ползун", "износ"], pdf_page=30,
