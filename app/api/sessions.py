@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.agent.evidence import mentioned_engines, unusable_diagnosis_reason
+from app.agent.photo_inspection import ENGINE as PHOTO_ENGINE, inspection_context
 from app.api.dependencies import Profile, database, profile
 from app.integrations.ml import DiagnosisError, diagnosis_conflict
 from app.integrations.observation import public_history, public_observation
@@ -32,7 +33,7 @@ class Question(Version):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
-def get_dialog(conn, user: Profile, dialog_id: UUID, *, locked=False):
+def get_dialog(conn, user: Profile, dialog_id: UUID, *, locked=False, lock_vehicle=False):
     query = """SELECT d.*, v.profile->>'engine_model' AS engine, v.profile->>'fuel' AS fuel,
                       s.checked_at
                FROM dialogs d
@@ -41,6 +42,8 @@ def get_dialog(conn, user: Profile, dialog_id: UUID, *, locked=False):
                WHERE dialog_id = %s AND fleet_id = %s AND owner = %s"""
     if locked:
         query += " FOR UPDATE OF d"
+        if lock_vehicle:
+            query += " FOR SHARE OF v"
     row = conn.execute(query, (dialog_id, user.fleet_id, user.owner)).fetchone()
     if row is None:
         raise HTTPException(404, "Диалог не найден.")
@@ -52,10 +55,15 @@ def dialog_response(conn, row: dict):
     diagnosis = public_observation(row["diagnosis"])
     if diagnosis and (conflict := diagnosis_conflict(diagnosis, row["engine"], row["fuel"])):
         diagnosis = diagnosis | {"model_conflict": conflict}
-    return {key: row[key] for key in (
+    response = {key: row[key] for key in (
         "dialog_id", "version", "vehicle_id", "session_id", "pending",
     )} | {"ticket": ticket, "diagnosis": diagnosis,
           "messages": public_history(row["messages"], row["diagnosis"])}
+    if row.get("pending_step") == "photo":
+        response["photo_pending"] = True
+    if row.get("engine") == PHOTO_ENGINE and (inspection := inspection_context(row["messages"])):
+        response["photo_inspection"] = inspection
+    return response
 
 
 @router.get("")
@@ -95,7 +103,7 @@ def read_dialog(
     row = get_dialog(conn, user, dialog_id)
     if row["pending"]:
         recover = row["pending_step"] == "automatic"
-        messages = [] if recover else [
+        messages = [] if recover or row["pending_step"] == "photo" else [
             assistant_message({"kind": "error", "text": "Запрос прервался. Задайте вопрос повторно."})
         ]
         stale = conn.execute(
@@ -118,15 +126,19 @@ def assistant_message(reply: dict) -> dict:
     return {"role": "assistant", **reply}
 
 
+def claim_turn(conn, row, version, *, step="turn"):
+    if row["version"] != version or row["pending"]:
+        raise HTTPException(409, "Диалог обновился. Откройте актуальную версию.")
+    conn.execute(
+        "UPDATE dialogs SET pending = true, pending_step = %s, updated_at = now() WHERE dialog_id = %s",
+        (step, row["dialog_id"]),
+    )
+
+
 def begin_turn(pool, user, dialog_id, version):
     with pool.connection() as conn, conn.transaction():
         row = get_dialog(conn, user, dialog_id, locked=True)
-        if row["version"] != version or row["pending"]:
-            raise HTTPException(409, "Диалог обновился. Откройте актуальную версию.")
-        conn.execute(
-            "UPDATE dialogs SET pending = true, pending_step = 'turn', updated_at = now() WHERE dialog_id = %s",
-            (dialog_id,),
-        )
+        claim_turn(conn, row, version)
         return row
 
 
@@ -143,13 +155,14 @@ def run_graph(app, row, intent, trace_id, **updates):
     from uuid import uuid4
 
     agent = app.state.agent
-    previous = row["messages"][-1] if row["messages"] else {}
+    text_messages = [message for message in row["messages"] if message.get("kind") != "photo"]
+    previous = text_messages[-1] if text_messages else {}
     return agent.turn(
         intent,
         thread_id=f"{row['dialog_id']}:{row['version']}:{uuid4().hex}",
         trace_id=trace_id,
         previous_subject=previous.get("subject") if previous.get("role") == "assistant" else None,
-        dialog_messages=row["messages"][-24:] if intent == "question" and agent.settings.dialog_context_model else [],
+        dialog_messages=text_messages[-24:] if intent == "question" and agent.settings.dialog_context_model else [],
         **{key: row[key] for key in ("fleet_id", "owner", "vehicle_id", "session_id", "engine", "fuel", "diagnosis")
            if key not in updates},
         **updates,
@@ -193,6 +206,8 @@ def ticket_evidence(row, anomaly_type):
     for message in reversed(row["messages"]):
         if message.get("kind") == "verdict":
             break
+        if message.get("kind") == "photo":
+            continue
         for item in message.get("evidence", []):
             if (item.get("verified") is not True or item.get("fault_code") != anomaly_type
                     or row["engine"] not in item.get("engine_scope", [])):

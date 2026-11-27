@@ -1,0 +1,245 @@
+import { createServer, type Server } from "node:http";
+import { writeFile } from "node:fs/promises";
+import { expect, test, type Page } from "@playwright/test";
+
+const address = process.env.PHOTO_E2E_URL;
+const live = process.env.PHOTO_E2E_MODE === "live";
+const pump = { view: "local", part: "possible_water_pump", trace: "possible_moisture" };
+const unclear = { view: "dark_or_blurry", part: "unknown", trace: "unclear" };
+
+function jpegWidth(jpeg: Buffer) {
+  for (let offset = 2; jpeg[offset] === 0xff;) {
+    const marker = jpeg[offset + 1];
+    if ([0xc0, 0xc1, 0xc2].includes(marker)) return jpeg.readUInt16BE(offset + 7);
+    offset += jpeg.readUInt16BE(offset + 2) + 2;
+  }
+  throw new Error("No JPEG frame marker");
+}
+
+async function testImage(page: Page, width: number, height: number, mimeType: "image/png" | "image/jpeg") {
+  const encoded = await page.evaluate(({ width, height, mimeType }) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = width > height ? "#7b8b93" : "#171918";
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = "#46535b";
+    context.fillRect(width / 4, height / 4, width / 2, height / 3);
+    return canvas.toDataURL(mimeType).split(",")[1];
+  }, { width, height, mimeType });
+  return { name: mimeType === "image/png" ? "test.png" : "test.jpg", mimeType, buffer: Buffer.from(encoded, "base64") };
+}
+
+async function selectVehicle(page: Page, number: string) {
+  await page.getByRole("button", { name: /Сменить машину|Выбрать машину/ }).click();
+  await page.getByRole("searchbox", { name: "Поиск машины" }).fill(number);
+  await page.getByRole("button", { name: new RegExp(number) }).click();
+}
+
+async function startChat(page: Page) {
+  await page.goto("/");
+  await selectVehicle(page, "O727CA198");
+  await page.getByRole("button", { name: /^Дата проверки/ }).click();
+  await page.getByRole("button", { name: /S-0051/ }).click();
+  await expect(page.getByRole("button", { name: "Добавить фото", exact: true })).toBeVisible();
+}
+
+async function ask(page: Page, question: string) {
+  await page.getByRole("textbox", { name: "Вопрос механику" }).fill(question);
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+}
+
+async function openSource(page: Page, num: number) {
+  await page.getByRole("button", { name: new RegExp("PDF " + num) }).last().click();
+  await expect(page.getByRole("button", { name: /Вернуться к диалогу/i })).toBeVisible();
+}
+
+test.describe("Фотоосмотр через браузер и реальный API", () => {
+  test.skip(!address, "Set PHOTO_E2E_URL to a running full-stack stand");
+  test.use({ baseURL: address });
+  test.describe.configure({ mode: "serial" });
+  let oracle: Server | undefined;
+
+  test.beforeAll(async () => {
+    if (live) return;
+    oracle = createServer(async (req, res) => {
+      try {
+        if (req.method !== "POST" || req.url !== "/api/chat") throw new Error("Unexpected request");
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const jpeg = Buffer.from(payload.messages[0].images[0], "base64");
+        const observation = jpegWidth(jpeg) === 320 ? pump : unclear;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ message: { content: JSON.stringify(observation) } }));
+      } catch {
+        res.writeHead(400);
+        res.end();
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      oracle!.once("error", reject);
+      oracle!.listen(Number(process.env.PHOTO_FIXTURE_PORT ?? 19034), process.env.PHOTO_FIXTURE_HOST ?? "127.0.0.1", resolve);
+    });
+  });
+
+  test.afterAll(async () => {
+    if (oracle?.listening) await new Promise<void>((resolve, reject) => oracle!.close(err => err ? reject(err) : resolve()));
+  });
+
+  test("снимок, подтверждение, PDF и продолжение обычного разговора", async ({ page }, info) => {
+    test.skip(live, "Controlled branch checks use the HTTP fixture");
+    test.setTimeout(90_000);
+    await startChat(page);
+    await ask(page, "Как проверить зазор клапанов?");
+    await expect(page.getByRole("log").getByText(/PDF 173/).last()).toBeVisible({ timeout: 15_000 });
+    await page.getByLabel("Файл для фотоосмотра").setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
+    await expect(page.getByAltText("Предпросмотр фото")).toBeVisible();
+    await page.getByRole("textbox", { name: "Заметка к снимку" }).fill("На корпусе вижу влажный след.");
+    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    const log = page.getByRole("log");
+    const confirm = page.getByRole("button", { name: "Подтвердить насос" });
+    await expect(confirm).toBeVisible();
+    await expect(log.getByText("На корпусе вижу влажный след.")).toBeVisible();
+    await expect(log.getByText(/Фото добавлено/)).toBeVisible();
+    await expect(log.getByText(/Аудиопроверка/)).toBeVisible();
+    await expect(log.getByText(/PDF 162/)).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("photo-candidate.png") });
+
+    await ask(page, "А на прогретом?");
+    await expect(log.getByText(/не ранее чем через один час|не ранее чем через 1 час/i).last()).toBeVisible({ timeout: 15_000 });
+    await expect(log.getByText(/PDF 173/)).toHaveCount(2);
+    await page.route("**/photos/*/confirmation", async route => {
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(200);
+      await route.abort("failed");
+    }, { times: 1 });
+    await confirm.click();
+    await expect(log.getByText(/конденсатом/)).toBeVisible();
+    await expect(log.getByText(/PDF 162/)).toBeVisible();
+    await expect(log.getByText("Подтвердить насос", { exact: true })).toHaveCount(1);
+    await page.screenshot({ path: info.outputPath("photo-confirmed.png") });
+    await ask(page, "А на прогретом?");
+    await expect(log.getByText(/PDF 173/)).toHaveCount(3, { timeout: 15_000 });
+    await expect(log.getByText(/Уточните, для какого узла/)).toHaveCount(0);
+    await page.getByRole("checkbox", { name: "Результат осмотра" }).check();
+    await page.getByRole("textbox", { name: "Результат осмотра" }).fill("Две капли за 3 минуты.");
+    await page.getByRole("button", { name: "Отправить", exact: true }).click();
+    await expect(log.getByText("Две капли за 3 минуты.")).toBeVisible();
+    await page.getByLabel("Файл для фотоосмотра").setInputFiles(await testImage(page, 321, 240, "image/jpeg"));
+    await page.getByRole("checkbox", { name: "Это тот же насос" }).check();
+    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await expect(log.getByText(/Кадр добавлен к осмотру подтверждённого насоса/)).toBeVisible();
+    await expect(log.getByText(/PDF 162/)).toHaveCount(1);
+    const transcript = await log.innerText();
+    expect(transcript.indexOf("Как проверить зазор клапанов?")).toBeLessThan(transcript.indexOf("На корпусе вижу влажный след."));
+    expect(transcript.indexOf("На корпусе вижу влажный след.")).toBeLessThan(transcript.indexOf("При очном осмотре"));
+    await page.screenshot({ path: info.outputPath("photo-chat.png") });
+
+    await page.reload();
+    await expect(log.getByText("На корпусе вижу влажный след.")).toBeVisible();
+    await log.getByText("На корпусе вижу влажный след.").scrollIntoViewIfNeeded();
+    await expect(log.getByText("Две капли за 3 минуты.")).toBeVisible();
+    await log.getByRole("button", { name: "Увеличить снимок" }).first().click();
+    await expect(page.getByRole("dialog", { name: "Снимок для осмотра" })).toBeVisible();
+    await page.getByRole("dialog").getByRole("button", { name: "Закрыть" }).click();
+    await openSource(page, 162);
+    await expect(page.getByRole("img", { name: /страница 162/i })).toBeVisible();
+    await writeFile(info.outputPath("transcript.txt"), transcript);
+    await info.attach("переписка", { body: Buffer.from(transcript), contentType: "text/plain; charset=utf-8" });
+    await page.screenshot({ path: info.outputPath("pdf162.png") });
+  });
+
+  test("плохой PNG, отказ механика и смена машины", async ({ page }, info) => {
+    test.skip(live, "Controlled branch checks use the HTTP fixture");
+    await startChat(page);
+    const input = page.getByLabel("Файл для фотоосмотра");
+    await input.setInputFiles(await testImage(page, 240, 320, "image/png"));
+    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    const log = page.getByRole("log");
+    await expect(log.getByText(/Переснимите при хорошем освещении/)).toBeVisible();
+    await expect(log.getByText(/PDF 162/)).toHaveCount(0);
+    await input.setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
+    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await page.getByRole("button", { name: "Другой узел" }).click();
+    await expect(log.getByText(/Сфотографируйте водяной насос и участок под ним/)).toBeVisible();
+    await expect(log.getByText(/PDF 162/)).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("photo-retake.png") });
+    await input.setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
+    await expect(page.getByAltText("Предпросмотр фото")).toBeVisible();
+    await selectVehicle(page, "B418HK98");
+    await expect(page.getByAltText("Предпросмотр фото")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Добавить фото", exact: true })).toHaveCount(0);
+  });
+
+  test("вставляет скриншот в черновик и открывает выбор файла со скрепки", async ({ page, context }) => {
+    test.skip(live, "The photo upload branch uses the HTTP fixture");
+    await startChat(page);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const composer = page.getByRole("textbox", { name: "Вопрос механику" });
+    const note = "Влажный след на корпусе";
+    await page.evaluate(text => navigator.clipboard.writeText(text), note);
+    await composer.press("ControlOrMeta+V");
+    await expect(composer).toHaveValue(note);
+
+    const clipboardImage = await testImage(page, 320, 240, "image/png");
+    await page.evaluate(encoded => {
+      const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
+      return navigator.clipboard.write([new ClipboardItem({ "image/png": new Blob([bytes], { type: "image/png" }) })]);
+    }, clipboardImage.buffer.toString("base64"));
+    await composer.press("ControlOrMeta+V");
+    await expect(page.getByAltText("Предпросмотр фото")).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Заметка к снимку" })).toHaveValue(note);
+    await expect(page.getByRole("button", { name: "Заменить фото" })).toBeVisible();
+    await expect(page.getByRole("log").getByText(note, { exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await expect(page.getByRole("log").getByText(note, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Подтвердить насос" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Добавить фото", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Добавить фото" });
+    await expect(picker.getByRole("button", { name: "Снять фото" })).toBeVisible();
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      picker.getByRole("button", { name: "Выбрать из галереи" }).click(),
+    ]);
+    await chooser.setFiles(await testImage(page, 240, 320, "image/jpeg"));
+    await expect(page.getByAltText("Предпросмотр фото")).toBeVisible();
+    await page.getByRole("button", { name: "Убрать", exact: true }).click();
+    await expect(page.getByAltText("Предпросмотр фото")).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: "Вопрос механику" })).toBeFocused();
+  });
+
+  test("живой Ollama отвечает на загруженный снимок", async ({ page }, info) => {
+    test.skip(!live || !process.env.PHOTO_E2E_IMAGE, "Set PHOTO_E2E_MODE=live and PHOTO_E2E_IMAGE");
+    test.setTimeout(60_000);
+    await startChat(page);
+    await ask(page, "Как проверить зазор клапанов?");
+    await expect(page.getByRole("log").getByText(/PDF 173/).last()).toBeVisible({ timeout: 15_000 });
+    await page.getByLabel("Файл для фотоосмотра").setInputFiles(process.env.PHOTO_E2E_IMAGE!);
+    const started = Date.now();
+    const response = page.waitForResponse(result => result.url().endsWith("/photo-messages"));
+    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    const log = page.getByRole("log");
+    const status = (await response).status();
+    const expectedTimeout = process.env.PHOTO_E2E_EXPECT_TIMEOUT;
+    console.log(`Live photo POST: ${status}, ${Date.now() - started} ms`);
+    if (expectedTimeout === "auto") expect([200, 503]).toContain(status);
+    else expect(status).toBe(expectedTimeout === "1" ? 503 : 200);
+    if (status === 503) {
+      await expect(page.getByRole("alert")).toContainText("Фотоосмотр сейчас недоступен");
+      await expect(page.getByAltText("Предпросмотр фото")).toBeVisible();
+      await page.screenshot({ path: info.outputPath("live-deadline.png") });
+      await page.getByRole("button", { name: "Убрать", exact: true }).click();
+    } else {
+      await expect(log.getByText(/На фото может быть водяной насос|Снимок тёмный или смазанный|Снимите ближе|Добавьте общий план|Похоже, на фото другой узел|влажный след не различим/)).toBeVisible();
+      await page.screenshot({ path: info.outputPath("live-photo.png") });
+    }
+    await expect(log.getByText(/PDF 162/)).toHaveCount(0);
+    await ask(page, "А на прогретом?");
+    await expect(log.getByText(/PDF 173/)).toHaveCount(2, { timeout: 15_000 });
+    await writeFile(info.outputPath("transcript.txt"), await log.innerText());
+    await info.attach("переписка с живой моделью", { path: info.outputPath("transcript.txt"), contentType: "text/plain; charset=utf-8" });
+  });
+});

@@ -1,5 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
+from threading import BoundedSemaphore
 from time import perf_counter
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from langgraph.checkpoint.postgres import PostgresSaver
 
 from app.agent.graph import Agent
-from app.api import fleet, sessions, tickets
+from app.api import fleet, photos, sessions, tickets
 from app.config import Settings
 from app.db import bootstrap, open_pool
 from app.telemetry import Telemetry
@@ -18,7 +19,7 @@ from app.tickets.service import TicketError
 log = logging.getLogger("uvicorn.error").getChild("mechanic")
 
 
-def create_app(settings=None, *, pool=None, knowledge=None, http=None) -> FastAPI:
+def create_app(settings=None, *, pool=None, knowledge=None, http=None, vision_http=None) -> FastAPI:
     settings = settings or Settings()
     metrics = Telemetry()
 
@@ -26,6 +27,7 @@ def create_app(settings=None, *, pool=None, knowledge=None, http=None) -> FastAP
     async def lifespan(app):
         db_pool = pool or open_pool(settings)
         upstream = http or httpx.Client(trust_env=False)
+        vision = vision_http
         if knowledge is None:
             from app.knowledge.retrieve import Knowledge
             app.state.knowledge = Knowledge(settings)
@@ -45,14 +47,21 @@ def create_app(settings=None, *, pool=None, knowledge=None, http=None) -> FastAP
                     conn.execute("SELECT pg_advisory_unlock(12126265)")
             app.state.pool = db_pool
             app.state.agent = Agent(settings, upstream, app.state.knowledge, checkpoint)
+            if settings.photo_chat_enabled and vision is None:
+                vision = httpx.AsyncClient(trust_env=False)
+            app.state.vision_http = vision
             yield
         finally:
+            if vision_http is None and vision is not None:
+                await vision.aclose()
             if http is None:
                 upstream.close()
             if pool is None:
                 db_pool.close()
 
     app = FastAPI(title="Цифровой механик", version="0.1.0", lifespan=lifespan)
+    app.state.settings = settings
+    app.state.photo_slots = BoundedSemaphore(2)
 
     @app.middleware("http")
     async def trace(request: Request, call_next):
@@ -105,7 +114,7 @@ def create_app(settings=None, *, pool=None, knowledge=None, http=None) -> FastAP
     def prometheus():
         return metrics.export()
 
-    for router in (fleet.router, sessions.router, tickets.router):
+    for router in (fleet.router, photos.router, sessions.router, tickets.router):
         app.include_router(router, prefix="/api")
     return app
 
