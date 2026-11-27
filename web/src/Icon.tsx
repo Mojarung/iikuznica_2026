@@ -14,6 +14,8 @@ const paths = {
   attachment: "m20 11-8.5 8.5a4.25 4.25 0 0 1-6-6l9-9a2.75 2.75 0 0 1 3.9 3.9l-9 9a1.25 1.25 0 0 1-1.8-1.8l8-8",
   camera: "M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z M15.5 13a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z",
   photo: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M3 17l5-5 4 4 3-3 6 6 M16 8h.01",
+  mic: "M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11v1a7 7 0 0 0 14 0v-1 M12 19v3 M9 22h6",
+  stop: "M7 7h10v10H7z",
   send: "M12 19V5m-6 6 6-6 6 6",
 };
 export function Icon({name}: {name: keyof typeof paths}) {
