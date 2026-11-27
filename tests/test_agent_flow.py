@@ -42,6 +42,122 @@ def test_read_only_record_question_uses_selected_session_and_keeps_it_in_context
             assert dialog["diagnosis"] is None and dialog["ticket"] is None
 
 
+def test_record_followup_can_resolve_an_implicit_reference_after_reopening_the_dialog(pg):
+    import json
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.fleet.seed import read_fleet, seed_fleet
+    from app.main import create_app
+
+    with pg.connection() as conn:
+        seed_fleet(conn, "demo", read_fleet(Path("vendor/neurodvs/data/vehicles.json")))
+    question = "Есть ли в ней уверенность числом?"
+
+    def complete(request):
+        assert request.url.path == "/api/chat"
+        data = json.loads(request.content)
+        assert json.loads(data["messages"][1]["content"]) == {"question": question, "previous_source": "record"}
+        assert set(data["format"]["properties"]["action"]["enum"]) == {"record", "current_condition", "mixed", "other"}
+        return httpx.Response(200, json={"message": {"content": '{"action":"record"}'}})
+
+    with httpx.Client(transport=httpx.MockTransport(complete)) as upstream, TestClient(
+        create_app(Settings(dialog_context_model="fixture"), pool=pg, knowledge=Manuals(), http=upstream),
+    ) as api:
+        dialog = api.post("/api/dialogs", json={"vehicle_id": "E069PP47", "session_id": "S-0134"}).raise_for_status().json()
+        path = f"/api/dialogs/{dialog['dialog_id']}"
+        dialog = api.post(path + "/messages", json={
+            "version": dialog["version"], "question": "Что в открытой проверке, аномалию отметили?",
+        }).raise_for_status().json()
+        reopened = api.get(path).raise_for_status().json()
+        answer = api.post(path + "/messages", json={
+            "version": reopened["version"], "question": question,
+        }).raise_for_status().json()
+        assert reopened["messages"][-1]["record_session_id"] == "S-0134"
+        assert answer["messages"][-1]["record_session_id"] == "S-0134"
+        assert "0,74" in answer["messages"][-1]["text"]
+
+
+@pytest.mark.parametrize("question, previous", [
+    ("Что по РК?", {"kind": "history", "record_session_id": "S-0134"}),
+    ("А по руководству?", {"kind": "history", "record_session_id": "S-0134"}),
+    ("Какая уверенность у S-0157?", {"kind": "history", "record_session_id": "S-0134"}),
+    ("А что по ней?", {"kind": "evidence", "evidence": [{"source_id": "manual"}]}),
+    ("А что по ней?", {"kind": "history", "record_session_id": "S-0135"}),
+])
+def test_record_followup_respects_explicit_switches_and_most_recent_source(question, previous):
+    from app.agent.graph import Agent
+    from app.api.sessions import record_followup_action
+    from app.config import Settings
+
+    def unexpected(request):
+        pytest.fail(f"record history must not override the source for {question}")
+
+    row = {"engine": "ЗМЗ-5234.10", "session_id": "S-0134", "messages": [
+        {"role": "assistant", "kind": "history", "record_session_id": "S-0134"},
+        {"role": "assistant", **previous},
+    ]}
+    with httpx.Client(transport=httpx.MockTransport(unexpected)) as upstream:
+        assert record_followup_action(Agent(Settings(dialog_context_model="fixture"), upstream, Manuals()),
+                                      row, question) is None
+
+
+@pytest.mark.parametrize("manual_part, accepted", [
+    ("какой привод у насоса по РК", True),
+    ("какой привод у насоса", False),
+    ("какой привод у насоса по РЭ", False),
+])
+def test_mixed_record_question_keeps_exact_manual_scope(manual_part, accepted):
+    import json
+
+    from app.agent.graph import Agent
+    from app.api.sessions import record_followup_action
+    from app.config import Settings
+
+    def complete(request):
+        data = json.loads(request.content)
+        if data["format"]["title"] == "RecordFollowup":
+            content = {"action": "mixed"}
+        else:
+            content = {"question": manual_part}
+        return httpx.Response(200, json={"message": {"content": json.dumps(content)}})
+
+    row = {"engine": "ЗМЗ-5234.10", "session_id": "S-0134", "messages": []}
+    question = "Какая уверенность записи и какой привод у насоса по РК?"
+    with httpx.Client(transport=httpx.MockTransport(complete)) as upstream:
+        agent = Agent(Settings(dialog_context_model="fixture"), upstream, Manuals())
+        assert record_followup_action(agent, row, question) == (("mixed", manual_part) if accepted else None)
+        result = agent.choose({"intent": "question", "manual_lookup_only": True,
+                               "question": "Подготовь заявку", "engine": "ЗМЗ-5234.10"})
+        assert result["tool"] == "search_manuals"
+
+
+def test_split_mixed_question_classifies_only_the_record_part():
+    import json
+
+    from app.agent.graph import Agent
+    from app.api.sessions import record_followup_action
+    from app.config import Settings
+
+    def complete(request):
+        data = json.loads(request.content)
+        assert json.loads(data["messages"][1]["content"]) == {
+            "question": "Какая у неё уверенность", "previous_source": "record",
+        }
+        return httpx.Response(200, json={"message": {"content": '{"action":"record"}'}})
+
+    row = {"engine": "ЗМЗ-5234.10", "session_id": "S-0134", "messages": [
+        {"role": "assistant", "kind": "history", "record_session_id": "S-0134"},
+    ]}
+    with httpx.Client(transport=httpx.MockTransport(complete)) as upstream:
+        agent = Agent(Settings(dialog_context_model="fixture"), upstream, Manuals())
+        assert record_followup_action(agent, row, "Какая у неё уверенность и какой привод у насоса по РК?") == (
+            "mixed", "какой привод у насоса по РК",
+        )
+
+
 def test_refusal_does_not_attach_an_unrelated_page_from_the_same_engine():
     from app.agent.evidence import NO_EVIDENCE
     from app.agent.graph import Agent

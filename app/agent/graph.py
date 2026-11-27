@@ -113,6 +113,7 @@ class Turn(TypedDict, total=False):
     context_evidence: list[dict]
     context_manual_ids: list[str]
     context_source_lookup: bool
+    manual_lookup_only: bool
 
 
 class Agent:
@@ -184,6 +185,8 @@ class Agent:
             limitation = refusal_reason(previous)
         if limitation:
             return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [], "text": limitation}}
+        if state.get("manual_lookup_only"):
+            return {"tool": "search_manuals", "search_question": question}
         if TEMPERATURE_FOLLOW_UP.fullmatch(question):
             if state.get("previous_subject") == VALVE_CLEARANCE:
                 return {"tool": "search_manuals", "search_question": f"{VALVE_QUERY}. {question}"}
