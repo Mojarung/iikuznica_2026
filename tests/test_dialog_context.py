@@ -138,3 +138,21 @@ def test_reader_timeout_gives_a_retryable_error(monkeypatch):
     assert result["kind"] == "error"
     assert "Повторите вопрос" in result["text"]
     assert result["evidence"] == []
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectError, httpx.RemoteProtocolError])
+def test_unverified_passage_does_not_hide_reader_failure(monkeypatch, error):
+    class Knowledge:
+        def search(self, *_):
+            return [SOURCE | {"quality": "text_layer", "text": "Гидравлический привод.", "verified": False}]
+
+    def fail(*args, **kwargs):
+        raise error("test")
+
+    monkeypatch.setattr(agent_graph, "read_quotes", fail)
+    agent = Agent(Settings(reader_model="fixture"), None, Knowledge())
+    result = agent.search({"intent": "question", "engine": "ЯМЗ-536", "fleet_id": "training",
+                           "question": "Чем проверяют клапан рампы?"})["reply"]
+    assert result["kind"] == "error"
+    assert "Повторите вопрос" in result["text"]
+    assert result["evidence"] == []
