@@ -1,0 +1,150 @@
+{
+  "1740551680629": {
+    "file": "1740551680629.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680629_bulletin",
+    "sha256": "ec316119ad064dbccd7cd5824bd4ea74f61e490ca961c4673830a69a9af18233",
+    "cases": [
+      {
+        "id": "yamz-pump-front",
+        "group": "yamz_view",
+        "expected_view": "detail_visible",
+        "acceptable_marks": null,
+        "leak_status": "unknown",
+        "visible_note": "Снятый насос на столе, вид спереди. Состояние не подтверждено.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "ad28fabf17559ed59e54c948311b427280d66097651eb6f9596f0146240b8901"
+      }
+    ]
+  },
+  "1740551680642": {
+    "file": "1740551680642.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680642_bulletin",
+    "sha256": "d7c71d3086da2197b7bb4df09d7bdf9a0baf65c5cdb162c2f6be9a97d9860f51",
+    "cases": [
+      {
+        "id": "yamz-pump-impeller",
+        "group": "yamz_view",
+        "expected_view": "detail_visible",
+        "acceptable_marks": null,
+        "leak_status": "unknown",
+        "visible_note": "Обратная сторона снятого насоса; видна крыльчатка.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "62f98087d1cea06608cb7709f712df67e02a86acd2f7a2d286daca14223d58ec"
+      }
+    ]
+  },
+  "1740551680639": {
+    "file": "1740551680639.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680639_bulletin",
+    "sha256": "2239998960e7e0aaadc0a6ebeb05cb64949408a2a589d809989e8134a70df747",
+    "cases": [
+      {
+        "id": "yamz-pump-and-gasket",
+        "group": "yamz_view",
+        "expected_view": "context_only",
+        "acceptable_marks": null,
+        "leak_status": "unknown",
+        "visible_note": "Общий план снятого насоса и прокладки. Мелкие детали дренажа не видны.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "65d1ea2362f062ab51657003a2fe16f6ee3dcdcb91b295106a6b59e2791a11da"
+      }
+    ]
+  },
+  "1740551680665": {
+    "file": "1740551680665.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680665_bulletin",
+    "sha256": "709cfd48ba962ee42b2e0bb33923945b0a6b77ad2d9e3055fb40f0e47fd02bd0",
+    "cases": [
+      {
+        "id": "yamz-box-only",
+        "group": "yamz_view",
+        "expected_view": "no_part_visible",
+        "acceptable_marks": [
+          "not_distinguishable"
+        ],
+        "leak_status": "unknown",
+        "visible_note": "Крупно видна этикетка коробки; насоса в самом кадре нет.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "0e71c3a6ee8dc11df5e89a35a5f370eb9a7928d1a4ad2a3f02269b80d5a5961c"
+      }
+    ]
+  },
+  "1740551680632": {
+    "file": "1740551680632.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680632_bulletin",
+    "sha256": "3d5bd25afded96407781d6f1f0739171fc7ead2b0ae0caf074d2b4852df3112b",
+    "cases": [
+      {
+        "id": "yamz-pump-glare-control",
+        "group": "synthetic_control",
+        "expected_view": "detail_visible",
+        "acceptable_marks": [
+          "reflection_or_glare",
+          "not_distinguishable"
+        ],
+        "leak_status": "unknown",
+        "synthetic_control": "glare",
+        "visible_note": "Синтетический блик на корпусе.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "2590e1c8dc9a889df2123782875e5d2f0774fbe5001828d8894ff1cad4ab7b53"
+      },
+      {
+        "id": "yamz-pump-grime-control",
+        "group": "synthetic_control",
+        "expected_view": "detail_visible",
+        "acceptable_marks": [
+          "spot_or_residue",
+          "not_distinguishable"
+        ],
+        "leak_status": "unknown",
+        "synthetic_control": "matte_grime",
+        "visible_note": "Синтетическое матовое пятно на корпусе.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "0f81204f8c014a8e1e748031f503beef16be1b4114c0c5be85b6c2e8f49fc3d2"
+      }
+    ]
+  },
+  "yamz-53642-exhibit": {
+    "file": "engine-53642-original.jpg",
+    "url": "https://commons.wikimedia.org/wiki/File:YaMZ-53642_engine.jpg",
+    "sha256": "579629d25d67181f305f02f8946ad742b13b190135f892cea753b164a87ee8df",
+    "cases": [
+      {
+        "id": "yamz-53642-full-engine",
+        "group": "yamz_view",
+        "expected_view": "context_only",
+        "acceptable_marks": null,
+        "leak_status": "unknown",
+        "visible_note": "Выставочный двигатель целиком; нужное место не показано крупно.",
+        "jpeg_size": [
+          1300,
+          867
+        ],
+        "jpeg_sha256": "ecc7f5b4c90c8f17d7ad94d47c56bba8cab2d9948814009eb4abc1037256006e"
+      }
+    ]
+  }
+}

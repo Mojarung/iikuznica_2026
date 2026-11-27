@@ -1,0 +1,15 @@
+{
+  "toyota-fig3-upper": ["spot_or_residue"],
+  "toyota-fig3-lower": ["spot_or_residue"],
+  "toyota-fig4-pump": ["spot_or_residue", "not_distinguishable"],
+  "toyota-fig4-engine": ["spot_or_residue", "not_distinguishable"],
+  "toyota-fig4-wipe": ["spot_or_residue"],
+  "subaru-top-left": ["spot_or_residue", "not_distinguishable"],
+  "subaru-top-right": ["spot_or_residue", "not_distinguishable"],
+  "subaru-middle-left": ["spot_or_residue"],
+  "subaru-middle-right": ["spot_or_residue"],
+  "mitsubishi-normal-detail": ["spot_or_residue"],
+  "paccar-type-i": ["spot_or_residue"],
+  "paccar-type-ii": ["droplet_shape"],
+  "paccar-type-iii": ["droplet_shape"]
+}
