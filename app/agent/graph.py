@@ -298,7 +298,7 @@ class Agent:
                        or extract_norm_reply(state["engine"], question, candidates)
                        or procedure_reply(state["engine"], question, candidates)
                        or self.pick_excerpt(state, question, candidates))
-            if excerpt and excerpt.get("kind") == "error" and (compound or reply.get("evidence")):
+            if excerpt and excerpt.get("kind") == "error" and (compound or reply.get("subject")):
                 excerpt = None
             reply = excerpt or compound or reply
         if not automatic and reply["text"].startswith(NO_EVIDENCE):
@@ -408,7 +408,8 @@ class Agent:
                         "text": "Не удалось проверить фрагменты руководства вовремя. Повторите вопрос."}
             except (ValueError, KeyError, httpx.HTTPError) as exc:
                 log.warning("manual_reader_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
-                return None
+                return {"kind": "error", "evidence": [],
+                        "text": "Проверка фрагментов руководства сейчас недоступна. Повторите вопрос."}
             finally:
                 self.model_slots.release()
 
