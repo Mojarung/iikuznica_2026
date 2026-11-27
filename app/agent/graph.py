@@ -34,9 +34,15 @@ from app.knowledge.extract_norm import (
     extract_spring_dimensions_reply, extract_starter_specs_reply, positioned_parts_request,
 )
 from app.knowledge.procedure import procedure_reply
-from app.knowledge.retrieve import descriptive_table_answer, requested_manuals, topical_question
+from app.knowledge.retrieve import descriptive_table_answer, lexical_terms, requested_manuals, topical_question
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
+SOURCE_WORDS = set(lexical_terms("вернуться покажи открой страницу ссылка откуда указан этот тот рабочая "
+                                "температура предыдущий ответ руководство допуск"))
+VALVE_SIDE_FOLLOWUP = re.compile(
+    r"^\s*(?:а\s+)?(?:у|для)\s+(впускн|выпускн)\w*(?:\s+клапан\w*)?"
+    r"(?:\s+(?:каки[её]\s+(?:цифры|значения)|какой\s+(?:размер|допуск)))?\s*[?.!]*$", re.I,
+)
 TICKET_REQUEST = re.compile(
     r"^(?:пожалуйста[, ]+|можно\s+(?:ли\s+)?)?(?:создай|создать|подготовь|подготовить|оформи|оформить|"
     r"сделай|сделать|составь|составить)\s+(?:мне\s+)?(?:черновик|заявку)"
@@ -192,6 +198,8 @@ class Agent:
         elif DIAGNOSIS_REQUEST.search(question):
             requested = "diagnose"
         if requested == "search_manuals":
+            if NEW_TOPIC.search(question) and not SOURCE_REQUEST.search(question):
+                return {"tool": "search_manuals", "search_question": question}
             topics = topics_from_history(state.get("dialog_messages", []), state["engine"])
             route = self.open_dialog_source(state, topics)
             if not route and topics and not requested_manuals(question):
@@ -201,6 +209,17 @@ class Agent:
                              "reply": {"kind": "evidence", "text": text, "evidence": sources}}
                     if topics[0].manual_ids is not None:
                         route["context_manual_ids"] = sorted(topics[0].manual_ids)
+            if not route and topics and (side := VALVE_SIDE_FOLLOWUP.fullmatch(question)):
+                topic = topics[0]
+                sides = set(re.findall(r"\b(?:впускн|выпускн)\w*(?=\s+клапан\w*)", topic.question, re.I))
+                if len(sides) == 1:
+                    original_side, = sides
+                    query = re.sub(r"\b" + re.escape(original_side) + r"\b",
+                                   side[1].lower() + "ых", topic.question, flags=re.I)
+                    route = {"tool": "search_manuals", "search_question": query,
+                             "context_question": topic.question, "context_evidence": topic.evidence}
+                    if topic.manual_ids is not None:
+                        route["context_manual_ids"] = sorted(topic.manual_ids)
             route = route or self.route_conversation(state) or self.route_with_context(state)
             if route:
                 return route
@@ -221,11 +240,18 @@ class Agent:
         if not topics:
             return None
         topic = topics[0]
+        subject = set(lexical_terms(question)) - SOURCE_WORDS
+        scores = [len(subject.intersection(lexical_terms(item.question))) for item in topics]
+        best = max(scores)
+        named_topic = best >= 2 and scores.count(best) == 1
+        if named_topic:
+            topic = topics[scores.index(best)]
         last_user = next((message["text"] for message in reversed(messages) if message["role"] == "user"), "")
         named = NAMED_SOURCE_TOPIC.search(question)
         topic_text = " ".join([topic.question, *(hit.get("quote", "") for hit in topic.evidence)])
-        if (NEW_TOPIC.search(last_user) and not topic.question.startswith(last_user[:80])) or (
-            named and not re.search(r"\b" + re.escape(named[1][:5]), topic_text, re.I)
+        if not named_topic and (
+            (NEW_TOPIC.search(last_user) and not topic.question.startswith(last_user[:80]))
+            or (named and not re.search(r"\b" + re.escape(named[1][:5]), topic_text, re.I))
         ):
             return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [],
                     "text": "Для указанной темы нет подтверждённой страницы. Уточните, по какому узлу нужна ссылка."}}
