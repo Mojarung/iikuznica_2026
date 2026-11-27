@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const address = process.env.PHOTO_E2E_URL;
 const live = process.env.PHOTO_E2E_MODE === "live";
+const manual = process.env.PHOTO_E2E_MODE === "manual";
 const pump = { view: "local", part: "possible_water_pump", trace: "possible_moisture" };
 const unclear = { view: "dark_or_blurry", part: "unknown", trace: "unclear" };
 
@@ -62,7 +63,7 @@ test.describe("Фотоосмотр через браузер и реальны�
   let oracle: Server | undefined;
 
   test.beforeAll(async () => {
-    if (live) return;
+    if (live || manual) return;
     oracle = createServer(async (req, res) => {
       try {
         if (req.method !== "POST" || req.url !== "/api/chat") throw new Error("Unexpected request");
@@ -89,7 +90,7 @@ test.describe("Фотоосмотр через браузер и реальны�
   });
 
   test("снимок, подтверждение, PDF и продолжение обычного разговора", async ({ page }, info) => {
-    test.skip(live, "Controlled branch checks use the HTTP fixture");
+    test.skip(live || manual, "Controlled branch checks use the HTTP fixture");
     test.setTimeout(90_000);
     await startChat(page);
     await ask(page, "Как проверить зазор клапанов?");
@@ -159,7 +160,7 @@ test.describe("Фотоосмотр через браузер и реальны�
   });
 
   test("плохой PNG, отказ механика и смена машины", async ({ page }, info) => {
-    test.skip(live, "Controlled branch checks use the HTTP fixture");
+    test.skip(live || manual, "Controlled branch checks use the HTTP fixture");
     await startChat(page);
     const input = page.getByLabel("Файл для фотоосмотра");
     await input.setInputFiles(await testImage(page, 240, 320, "image/png"));
@@ -181,7 +182,7 @@ test.describe("Фотоосмотр через браузер и реальны�
   });
 
   test("вставляет скриншот в черновик и открывает выбор файла со скрепки", async ({ page, context }) => {
-    test.skip(live, "The photo upload branch uses the HTTP fixture");
+    test.skip(live || manual, "The photo upload branch uses the HTTP fixture");
     await startChat(page);
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const composer = page.getByRole("textbox", { name: "Вопрос механику" });
@@ -216,6 +217,25 @@ test.describe("Фотоосмотр через браузер и реальны�
     await page.getByRole("button", { name: "Убрать", exact: true }).click();
     await expect(page.getByAltText("Предпросмотр фото")).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "Вопрос механику" })).toBeFocused();
+  });
+
+  test("ручное фото открывает PDF только после подтверждения", async ({ page }, info) => {
+    test.skip(!manual || !process.env.PHOTO_E2E_IMAGE, "Set PHOTO_E2E_MODE=manual and PHOTO_E2E_IMAGE");
+    await startChat(page);
+    const log = page.getByRole("log");
+    await page.getByLabel("Файл для фотоосмотра").setInputFiles(process.env.PHOTO_E2E_IMAGE!);
+    await page.getByRole("textbox", { name: "Заметка к снимку" }).fill("Кадр насоса для ручной проверки.");
+    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await expect(log.getByText("Фото сохранено. Подтвердите, если на снимке водяной насос выбранной машины.")).toBeVisible();
+    await expect(log.getByText(/PDF 162|PDF 223/)).toHaveCount(0);
+    await page.getByRole("button", { name: "Подтвердить насос" }).click();
+    await expect(log.getByText(/PDF 162/)).toBeVisible();
+    await page.reload();
+    await expect(log.getByText("Кадр насоса для ручной проверки.")).toBeVisible();
+    await expect(log.getByText(/PDF 223/)).toHaveCount(0);
+    await openSource(page, 162);
+    await expect(page.getByRole("img", { name: /страница 162/i })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("manual-pdf162.png") });
   });
 
   test("живой Ollama отвечает на загруженный снимок", async ({ page }, info) => {

@@ -139,21 +139,30 @@ def start_photo(pool, user, dialog_id, fields, digest):
         return row, None
 
 
-def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation, digest):
-    assessment = observation.assessment()
+def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | None, digest):
+    if observation is None:
+        assessment = "confirm_candidate"
+        text = "Фото сохранено. Подтвердите, если на снимке водяной насос выбранной машины."
+        structured_observation = {}
+    else:
+        assessment = observation.assessment()
+        text = ASSESSMENT_TEXT[assessment]
+        structured_observation = observation.model_dump()
     with pool.connection() as conn, conn.transaction():
         require_photo_claim(conn, user, row)
         created = conn.execute(
             """INSERT INTO dialog_photo_turns (dialog_id, photo_id, input_digest, image_jpeg, assessment, observation)
                VALUES (%s, %s, %s, %s, %s, %s) RETURNING created_at""",
-            (row["dialog_id"], fields.photo_id, digest, jpeg, assessment, Jsonb(observation.model_dump())),
+            (row["dialog_id"], fields.photo_id, digest, jpeg, assessment, Jsonb(structured_observation)),
         ).fetchone()["created_at"]
         photo = {"kind": "photo", "photo_id": str(fields.photo_id)}
-        text = ASSESSMENT_TEXT[assessment]
         if fields.inspection_photo_id:
             photo["inspection_photo_id"] = str(fields.inspection_photo_id)
-            context = inspection_context(row["messages"]) or {}
-            text = followup_instruction(observation, context.get("latest_result"))
+            if observation is None:
+                text = "Кадр добавлен к осмотру. Запишите, что удалось увидеть или измерить."
+            else:
+                context = inspection_context(row["messages"]) or {}
+                text = followup_instruction(observation, context.get("latest_result"))
             assessment = "followup_photo"
         messages = [
             photo | {"role": "user", "text": fields.caption or "Фото для осмотра",
@@ -197,11 +206,13 @@ async def upload_photo(dialog_id: UUID, request: Request, user: Profile = Depend
             row, replay = await run_in_threadpool(start_photo, state.pool, user, dialog_id, fields, digest)
             if replay is not None or cancelled:
                 return replay
-            network = asyncio.create_task(observe_photo(state.vision_http, state.settings, jpeg))
-            try:
-                observation = await network
-            except (TimeoutError, httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
-                raise HTTPException(503, RETRY) from exc
+            observation = None
+            if not state.settings.photo_chat_manual_only:
+                network = asyncio.create_task(observe_photo(state.vision_http, state.settings, jpeg))
+                try:
+                    observation = await network
+                except (TimeoutError, httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
+                    raise HTTPException(503, RETRY) from exc
             if cancelled:
                 return
             result = await run_in_threadpool(

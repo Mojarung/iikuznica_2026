@@ -47,7 +47,7 @@ def create_app(settings=None, *, pool=None, knowledge=None, http=None, vision_ht
                     conn.execute("SELECT pg_advisory_unlock(12126265)")
             app.state.pool = db_pool
             app.state.agent = Agent(settings, upstream, app.state.knowledge, checkpoint)
-            if settings.photo_chat_enabled and vision is None:
+            if settings.photo_chat_enabled and not settings.photo_chat_manual_only and vision is None:
                 vision = httpx.AsyncClient(trust_env=False)
             app.state.vision_http = vision
             yield

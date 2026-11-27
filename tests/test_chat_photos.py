@@ -407,3 +407,56 @@ def test_result_releases_database_locks_during_manual_lookup_and_can_retry(pg):
                 assert lookup_count == 2
                 assert sum(message.get("photo_result_id") == result["result_id"] for message in saved["messages"]) == 1
     asyncio.run(run())
+
+
+def test_manual_photo_skips_vision_and_keeps_confirmation_and_validation(pg):
+    seed(pg)
+
+    def unexpected_vision(_):
+        pytest.fail("Manual photo mode called vision")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected_vision)) as vision:
+            app = create_app(Settings(photo_chat_enabled=True, photo_chat_manual_only=True),
+                             pool=pg, knowledge=Manual(), vision_http=vision)
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+            ) as client:
+                url = await create_dialog(client)
+                body = photo_body(1)
+                invalid = body | {"files": {"photo": ("broken.jpg", b"not a JPEG", "image/jpeg")}}
+                assert (await client.post(url + "/photo-messages", **invalid)).status_code == 422
+                assert (await client.get(url)).json()["version"] == 1
+
+                uploaded = await client.post(url + "/photo-messages", **body)
+                assert uploaded.status_code == 200
+                state = uploaded.json()
+                assert state["messages"][-1]["text"] == (
+                    "Фото сохранено. Подтвердите, если на снимке водяной насос выбранной машины."
+                )
+                assert state["messages"][-1]["evidence"] == []
+                assert state["photo_inspection"]["confirmed_step"] is None
+                assert (await client.post(url + "/photo-messages", **body)).json() == state
+
+                photo_id = body["data"]["photo_id"]
+                with pg.connection() as conn:
+                    observation = conn.execute(
+                        "SELECT observation FROM dialog_photo_turns WHERE photo_id = %s", (photo_id,),
+                    ).fetchone()
+                assert observation["observation"] == {}
+                photo_url = f"{url}/photos/{photo_id}"
+                decision = {"version": state["version"], "decision": "confirmed"}
+                foreign = {"X-Demo-Profile": "chief"}
+                assert (await client.get(photo_url, headers=foreign)).status_code == 404
+                assert (await client.post(photo_url + "/confirmation", json=decision, headers=foreign)).status_code == 404
+                confirmed = await client.post(photo_url + "/confirmation", json=decision)
+                assert confirmed.status_code == 200
+                assert [item["pdf_page"] for item in confirmed.json()["messages"][-1]["evidence"]] == [162]
+
+                next_frame = photo_body(confirmed.json()["version"])
+                next_frame["data"]["inspection_photo_id"] = photo_id
+                followed = await client.post(url + "/photo-messages", **next_frame)
+                assert followed.status_code == 200
+                assert followed.json()["messages"][-1]["text"] == "Кадр добавлен к осмотру. Запишите, что удалось увидеть или измерить."
+                assert (await client.get(url)).json() == followed.json()
+    asyncio.run(run())

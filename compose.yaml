@@ -36,6 +36,7 @@ services:
     environment:
       <<: *app-env
       PHOTO_CHAT_ENABLED: ${PHOTO_CHAT_ENABLED:-0}
+      PHOTO_CHAT_MANUAL_ONLY: ${PHOTO_CHAT_MANUAL_ONLY:-0}
       PHOTO_VISION_MODEL: ${PHOTO_VISION_MODEL:-qwen3.5:4b}
       PHOTO_VISION_BASE_URL: ${PHOTO_VISION_BASE_URL:-http://ollama:11434}
     depends_on:
