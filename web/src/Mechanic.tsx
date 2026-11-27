@@ -311,6 +311,7 @@ export function Mechanic({ profile, vehicles, selection }: {
     if (action.kind === "upload") {
       setAttachment(undefined);
       setLinkNewFrame(false);
+      if (!action.inspectionPhotoId) setFinding("unclear");
     }
     if (action.kind === "result") {
       setResultMode(false);
