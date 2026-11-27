@@ -1,0 +1,33 @@
+{
+  "MC-10183188-9999": {
+    "url": "https://static.nhtsa.gov/odi/tsbs/2020/MC-10183188-9999.pdf#page=5",
+    "page": 5,
+    "sha256": "bf8fae8f60dc37e22bf5a18298526de3c997a5c8977394e42d368aaae3fbca27",
+    "cases": [
+      {"id": "toyota-fig3-upper", "crop": [179, 343, 483, 560], "expected": "dry_deposit", "source_label": "Figure 3. Dry Coolant Residue"},
+      {"id": "toyota-fig3-lower", "crop": [179, 576, 483, 797], "expected": "dry_deposit", "source_label": "Figure 3. Dry Coolant Residue"},
+      {"id": "toyota-fig4-pump", "crop": [533, 344, 716, 450], "expected": "liquid", "source_label": "Figure 4. Wet Coolant Residue/Drips"},
+      {"id": "toyota-fig4-engine", "crop": [533, 455, 718, 565], "expected": "liquid", "source_label": "Figure 4. Wet Coolant Residue/Drips"},
+      {"id": "toyota-fig4-wipe", "crop": [724, 401, 838, 511], "expected": "liquid", "source_label": "Figure 4. Wet Coolant Residue/Drips on a wipe"}
+    ]
+  },
+  "MC-10233915-0001": {
+    "url": "https://static.nhtsa.gov/odi/tsbs/2023/MC-10233915-0001.pdf#page=6",
+    "page": 6,
+    "sha256": "732cc4454f863233a49031bb98681a1ff3b015a37c0d9f407c3e2688bed6acf8",
+    "cases": [
+      {"id": "subaru-top-left", "crop": [172, 87, 410, 262], "expected": "no_liquid", "source_label": "No Liquid Coolant Found"},
+      {"id": "subaru-top-right", "crop": [474, 88, 717, 262], "expected": "liquid", "source_label": "Liquid Coolant Detected"},
+      {"id": "subaru-middle-left", "crop": [185, 678, 438, 856], "expected": "dry_deposit", "source_label": "Dried coolant examples, upper left"},
+      {"id": "subaru-middle-right", "crop": [451, 678, 704, 856], "expected": "dry_deposit", "source_label": "Dried coolant examples, upper right"}
+    ]
+  },
+  "MC-10152969-9999": {
+    "url": "https://static.nhtsa.gov/odi/tsbs/2019/MC-10152969-9999.pdf#page=4",
+    "page": 4,
+    "sha256": "27803651a773ee392ef19e3d2ba03fa665f8323e84dec2ab24704a145c900d8e",
+    "cases": [
+      {"id": "mitsubishi-normal-detail", "crop": [503, 699, 761, 917], "expected": "residue", "source_label": "Example of normal coolant leakage residue, detail"}
+    ]
+  }
+}
