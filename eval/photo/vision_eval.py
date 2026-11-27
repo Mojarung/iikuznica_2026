@@ -17,6 +17,9 @@ from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 from pydantic import BaseModel, ConfigDict
 
+from app.config import A6_VISION_MODEL as DEFAULT_A6_MODEL
+from app.integrations.vision import a6_answer_content, a6_endpoint, a6_request_body
+
 
 class PhotoObservation(BaseModel):
     """Frozen baseline schema from the local photo prototype."""
@@ -165,15 +168,6 @@ def prepare_images(manifest, pdf_dir):
             yield case, entry["url"], jpeg
 
 
-def a6_endpoint(base_url):
-    url = httpx.URL(base_url)
-    if (url.scheme != "https" or url.host not in {"api.a6api.com", "api.a6api.vip"}
-            or url.port not in {None, 443} or url.userinfo or url.query or url.fragment
-            or url.path.rstrip("/") != "/v1"):
-        raise ValueError("Set A6API_BASE_URL to the HTTPS /v1 URL of the issuing gateway.")
-    return url.copy_with(path="/v1/chat/completions")
-
-
 def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
     prompt, schema_type = VARIANTS[variant]
     schema = schema_type.model_json_schema()
@@ -204,15 +198,7 @@ def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
             response = client.post(
                 base_url,
                 headers={"Authorization": f"Bearer {a6_api_key}"},
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": user["content"]},
-                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + user["images"][0]}},
-                    ]}],
-                    "stream": False,
-                    **result["options"],
-                },
+                json=a6_request_body(model, user["content"], user["images"][0], result["options"]["max_tokens"]),
                 follow_redirects=False,
             )
             result["http_status"] = response.status_code
@@ -221,6 +207,7 @@ def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
         body = response.json()
         if a6_api_key is None:
             result["response"] = body["message"]["content"]
+            content = result["response"]
         else:
             result["request_id"] = result["request_id"] or body.get("id")
             upstream_model = body["model"]
@@ -231,9 +218,10 @@ def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
             choice = body["choices"][0]
             result["response"] = choice["message"]["content"]
             result["finish_reason"] = choice["finish_reason"]
-            if choice["finish_reason"] != "stop":
-                raise ValueError("Expected a complete provider response.")
-        result["observation"] = schema_type.model_validate_json(result["response"]).model_dump()
+            content, fenced = a6_answer_content(choice)
+            if fenced:
+                result["json_fenced"] = True
+        result["observation"] = schema_type.model_validate_json(content).model_dump()
     except (httpx.HTTPError, IndexError, KeyError, TypeError, ValueError) as exc:
         result["error"] = type(exc).__name__
     return result | {"seconds": round(perf_counter() - started, 3)}
@@ -247,10 +235,13 @@ def main():
     parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=["baseline", "surface"])
     parser.add_argument("--prepare-only", action="store_true", help="Verify images and write metadata without Ollama")
     parser.add_argument("--ollama", default="http://127.0.0.1:21438")
-    parser.add_argument("--model")
+    parser.add_argument("--model", help=f"Defaults to {DEFAULT_A6_MODEL} for A6API and qwen3.5:4b for Ollama.")
     parser.add_argument("--backend", choices=["ollama", "a6api"], default="ollama")
+    parser.add_argument("--timeout", type=int, default=30, help="Request timeout in seconds.")
     parser.add_argument("--case", action="append", help="Run only the specified case ID. Repeat to select more cases.")
     args = parser.parse_args()
+    if args.timeout < 1:
+        parser.error("--timeout must be positive.")
     frames = [frame for manifest in args.manifest or [MANIFEST]
               for frame in prepare_images(json.loads(manifest.read_text()), args.pdf_dir)]
     if args.case:
@@ -267,14 +258,14 @@ def main():
     model_digest = ollama_version = api_key = None
     if args.backend == "a6api":
         api_key = os.environ.get("A6API_API_KEY")
-        if not api_key or not args.model or not os.environ.get("A6API_BASE_URL"):
-            parser.error("A6API requires A6API_API_KEY, A6API_BASE_URL and --model.")
+        if not api_key or not os.environ.get("A6API_BASE_URL"):
+            parser.error("A6API requires A6API_API_KEY and A6API_BASE_URL.")
         base_url = a6_endpoint(os.environ["A6API_BASE_URL"])
-        model = args.model
+        model = args.model or DEFAULT_A6_MODEL
     else:
         base_url = args.ollama.rstrip("/")
         model = args.model or "qwen3.5:4b"
-    with httpx.Client(timeout=30, trust_env=False) as client, args.output.open("x") as reports:
+    with httpx.Client(timeout=args.timeout, trust_env=False) as client, args.output.open("x") as reports:
         if args.backend == "ollama":
             version = client.get(base_url + "/api/version")
             version.raise_for_status()

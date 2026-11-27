@@ -18,6 +18,7 @@ NO_SOURCE = (
 )
 
 ASSESSMENT_TEXT = {
+    "reference_photo": "Снимок сохранён как пример. Для осмотра сфотографируйте насос выбранной машины.",
     "confirm_candidate": (
         "На фото может быть водяной насос. Подтвердите узел, если узнаёте его на выбранной машине. "
         "Если сомневаетесь, добавьте новый ракурс, где видны корпус насоса и место его установки на двигателе."
@@ -44,6 +45,21 @@ class PhotoObservation(BaseModel):
         if self.part == "unknown":
             return "context_missing"
         return "confirm_candidate"
+
+
+class GuidedPhotoObservation(PhotoObservation):
+    drain_visibility: Literal["visible", "unclear"]
+
+    def assessment(self):
+        if self.part == "possible_water_pump" and self.view == "context_missing":
+            return "confirm_candidate"
+        return super().assessment()
+
+
+RESHOOT_DRAIN = (
+    "Снимите нижнее дренажное отверстие насоса и участок сразу под ним. "
+    "Если металл бликует, сместите камеру вбок и направьте свет сбоку."
+)
 
 
 def normalize_photo(data: bytes, content_type: str | None) -> bytes:
@@ -127,8 +143,12 @@ def followup_instruction(observation: PhotoObservation, result):
         return "Переснимите нижнюю часть насоса при хорошем освещении, чтобы было видно дренажное отверстие."
     if observation.view == "too_wide":
         return "Добавьте крупный кадр нижней части насоса с дренажным отверстием."
-    if observation.view == "context_missing" or observation.part != "possible_water_pump":
+    if observation.part == "other":
+        return ASSESSMENT_TEXT["other"]
+    if observation.view == "context_missing" or observation.part == "unknown":
         return "Добавьте общий план насоса и участок, который показан на этом кадре."
+    if isinstance(observation, GuidedPhotoObservation) and observation.drain_visibility == "unclear":
+        return "По этому ракурсу дренаж не различим. " + RESHOOT_DRAIN
     finding = (result or {}).get("finding")
     if finding == "coolant_from_drain":
         return "Кадр сохранён вместе с вашим результатом проверки для ответственного механика."
@@ -151,7 +171,7 @@ def inspection_context(messages):
         if message.get("kind") != "photo":
             continue
         photo_id = message.get("photo_id")
-        if latest_photo is None and message.get("photo_added_at"):
+        if latest_photo is None and message.get("photo_added_at") and not message.get("photo_reference"):
             latest_photo = photo_id
             inspection_photo_id = message.get("inspection_photo_id") or photo_id
         if message.get("photo_result_id"):

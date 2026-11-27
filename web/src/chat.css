@@ -108,6 +108,13 @@
 .chat-photo-draft,.chat-photo-result { background:var(--secondary); padding:6px 8px; border-radius:8px; }
 .chat-photo-draft img { width:56px; height:46px; object-fit:cover; border-radius:5px; }
 .chat-photo-draft label { display:flex; align-items:center; gap:5px; }
+.chat-photo-draft-fields { display:grid; gap:4px; min-width:0; }
+.chat-photo-origin { min-width:0; margin:0; padding:0; border:0; }
+.chat-photo-origin legend { padding:0; font-weight:650; }
+.chat-photo-origin > div { display:flex; flex-wrap:wrap; column-gap:12px; }
+.chat-photo-origin label { min-height:36px; cursor:pointer; }
+.chat-photo-origin input[type=radio] { width:18px; height:18px; accent-color:var(--primary); }
+.chat-photo-origin input:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 .chat-photo-result select { flex:1 1 100%; width:100%; min-width:0; font-size:16px; }
 .chat-photo-actions { margin-top:8px; white-space:normal; }
 .chat-photo-actions p { flex-basis:100%; }

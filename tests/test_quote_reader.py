@@ -1,10 +1,11 @@
 import json
+from time import time
 
 import httpx
 import pytest
 
 from app.agent import quote_reader
-
+from app.agent.chat_completion import OAUTH, BlockedCompletion, GigaChat
 from app.agent.quote_reader import (
     GroundedAnswer, Selection, compare_measured_difference, ground_answer, render_selection, source_excerpt,
 )
@@ -48,6 +49,51 @@ def test_reader_deadline_during_recovery_remains_a_timeout(monkeypatch):
                                      }], verify=True, timeout=20)
 
     assert calls == ["/api/chat"]
+
+
+@pytest.mark.parametrize("verdict", ["complete", "wrong_conditions"])
+def test_malformed_reader_draft_uses_verified_pdf_lines(verdict):
+    engine = "ЯМЗ-536"
+    quote = "После запуска необходимо проверить герметичность соединения."
+    replies = iter([
+        {"answer": "Неподтверждённый черновик", "passages": None},
+        {"citations": [{"fragment": 1, "first": 1, "last": 1}]},
+        {"verdict": verdict},
+    ])
+
+    def respond(_):
+        return httpx.Response(200, json={"message": {"content": json.dumps(next(replies))}})
+
+    fragments = [{"source_id": "manual", "engine_scope": [engine], "text": quote}]
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        answer, _ = quote_reader.read_quotes(http, "http://reader.invalid", "fixture", engine,
+                                             "Когда проверить герметичность соединения?", fragments, verify=True)
+
+    if verdict == "complete":
+        assert answer["text"] == f"«{quote}»"
+        assert answer["evidence"][0]["quote"] == quote
+    else:
+        assert answer is None
+    assert next(replies, None) is None
+
+
+def test_provider_block_does_not_start_pdf_line_recovery():
+    completions = []
+
+    def respond(request):
+        if str(request.url) == OAUTH:
+            return httpx.Response(200, json={"access_token": "fixture", "expires_at": (time() + 900) * 1000})
+        completions.append(request)
+        return httpx.Response(200, json={"choices": [{"finish_reason": "blacklist", "message": {"content": ""}}]})
+
+    engine = "ЯМЗ-536"
+    fragments = [{"engine_scope": [engine], "source_id": "manual", "text": "Проверьте герметичность соединения."}]
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        reader = GigaChat("fixture", "GIGACHAT_API_PERS", http=http)
+        with pytest.raises(BlockedCompletion):
+            quote_reader.read_quotes(reader, "http://unused", "fixture", engine,
+                                     "Когда проверить герметичность соединения?", fragments, verify=True)
+    assert len(completions) == 1
 
 
 def test_measured_difference_cannot_invert_the_manual_limit():

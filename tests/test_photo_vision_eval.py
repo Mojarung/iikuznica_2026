@@ -1,4 +1,5 @@
 from base64 import b64decode
+import asyncio
 from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
@@ -9,7 +10,21 @@ from PIL import Image
 import pypdfium2 as pdfium
 import pytest
 
+from app.agent.photo_inspection import GuidedPhotoObservation, followup_instruction
+from eval.photo import vision_eval
+from app.config import A6_VISION_MODEL, A6_VISION_URL, Settings
+from app.integrations.vision import observe_photo
 from eval.photo.vision_eval import BASELINE, PhotoObservation, a6_endpoint, evaluate, prepare_images
+
+
+@pytest.mark.parametrize(("part", "expected"), [
+    ("other", "на фото другой узел"),
+    ("unknown", "Добавьте общий план насоса"),
+    ("possible_water_pump", "По этому ракурсу дренаж не различим"),
+])
+def test_followup_checks_the_part_before_recommending_a_drain_closeup(part, expected):
+    observation = GuidedPhotoObservation(view="local", part=part, trace="none", drain_visibility="unclear")
+    assert expected in followup_instruction(observation, None)
 
 
 def test_visual_cue_fixture_limits_output_to_visible_labels():
@@ -45,6 +60,58 @@ def test_frame_only_fixture_cannot_return_a_visual_finding():
         joint = evaluate(client, "http://fixture.invalid", "fixture", "suitability_joint", b"fixture")
     assert isolated["observation"] == {"frame": "need_closeup"}
     assert joint["observation"] == {"frame": "need_closeup", "mark": "not_distinguishable"}
+
+
+def test_a6api_cli_uses_flash_lite_by_default(monkeypatch, tmp_path):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}")
+    report = tmp_path / "report.jsonl"
+    monkeypatch.setenv("A6API_API_KEY", "fixture-token")
+    monkeypatch.setenv("A6API_BASE_URL", "https://api.a6api.vip/v1")
+    monkeypatch.setattr("sys.argv", [
+        "vision_eval", "--backend", "a6api", "--manifest", str(manifest),
+        "--pdf-dir", str(tmp_path), "--output", str(report), "--variants", "baseline",
+    ])
+    monkeypatch.setattr(vision_eval, "prepare_images", lambda *_: [({"id": "fixture"}, "source", b"jpeg")])
+
+    def evaluate_fixture(client, base_url, model, variant, jpeg, *, a6_api_key):
+        assert (model, variant, jpeg) == ("gemini-3.5-flash-lite", "baseline", b"jpeg")
+        assert a6_api_key == "fixture-token"
+        return {"observation": {"view": "local", "part": "unknown", "trace": "unclear"}}
+
+    monkeypatch.setattr(vision_eval, "evaluate", evaluate_fixture)
+    vision_eval.main()
+    assert json.loads(report.read_text())["model"] == "gemini-3.5-flash-lite"
+
+
+def test_application_sends_photos_to_a6api_only_at_the_configured_gateway(monkeypatch):
+    monkeypatch.setenv("PHOTO_VISION_PROVIDER", "a6api")
+    monkeypatch.setenv("PHOTO_VISION_API_KEY", "fixture-token")
+    monkeypatch.delenv("PHOTO_VISION_MODEL", raising=False)
+    monkeypatch.delenv("PHOTO_VISION_BASE_URL", raising=False)
+    settings = Settings(photo_guidance_v2=True)
+    observation = {"view": "local", "part": "possible_water_pump", "trace": "none", "drain_visibility": "unclear"}
+
+    def respond(request):
+        assert request.url == a6_endpoint(A6_VISION_URL)
+        assert request.headers["Authorization"] == "Bearer fixture-token"
+        body = json.loads(request.content)
+        assert body["model"] == A6_VISION_MODEL
+        assert body["messages"][0]["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,anBlZw=="
+        envelope = {"choices": [{"finish_reason": "stop", "message": {
+            "content": "```json\n" + json.dumps(observation) + "\n```",
+        }}]}
+        return httpx.Response(200, json=envelope)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            result = await observe_photo(client, settings, b"jpeg")
+            assert result.model_dump() == observation
+            unsafe = Settings(photo_vision_base_url="https://example.invalid/v1")
+            with pytest.raises(ValueError, match="issuing A6API gateway"):
+                await observe_photo(client, unsafe, b"jpeg")
+
+    asyncio.run(run())
 
 
 
@@ -93,6 +160,7 @@ def test_a6api_vision_preserves_jpeg_schema_usage_and_provider_errors(jpeg=None)
 
     responses = iter([
         httpx.Response(200, json=envelope(json.dumps(expected)), headers={"x-request-id": "fixture-request"}),
+        httpx.Response(200, json=envelope("```json\n" + json.dumps(expected) + "\n```")),
         httpx.Response(200, json=envelope(json.dumps(expected | {"extra": "unsupported"}))),
         httpx.Response(200, json=envelope("```json\n{}\n```")),
         httpx.Response(200, json=envelope(json.dumps(expected), finish="length")),
@@ -104,7 +172,7 @@ def test_a6api_vision_preserves_jpeg_schema_usage_and_provider_errors(jpeg=None)
         assert request.url == endpoint
         assert request.headers["Authorization"] == "Bearer fixture-token"
         body = json.loads(request.content)
-        assert body["model"] == "gemini-4-hydrogen"
+        assert body["model"] == "gemini-3.5-flash-lite"
         assert body["temperature"] == 0 and body["max_tokens"] == 128 and body["stream"] is False
         assert body["response_format"] == {"type": "json_object"}
         [user] = body["messages"]
@@ -118,17 +186,20 @@ def test_a6api_vision_preserves_jpeg_schema_usage_and_provider_errors(jpeg=None)
         return next(responses)
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        records = [evaluate(client, endpoint, "gemini-4-hydrogen", "baseline", jpeg, a6_api_key="fixture-token")
-                   for _ in range(5)]
-    valid, extra_field, fenced, truncated, unsupported = records
+        records = [evaluate(client, endpoint, "gemini-3.5-flash-lite", "baseline", jpeg, a6_api_key="fixture-token")
+                   for _ in range(6)]
+    valid, valid_fenced, extra_field, fenced, truncated, unsupported = records
     assert valid["observation"] == expected
+    assert valid_fenced["observation"] == expected
+    assert valid_fenced["json_fenced"] is True
+    assert valid_fenced["response"].startswith("```json\n")
     assert valid["upstream_model"] == "returned-model"
     assert valid["usage"] == usage
     assert valid["request_id"] == "fixture-request"
     assert extra_field["request_id"] == "fixture-completion"
     assert extra_field["error"] == fenced["error"] == "ValidationError"
     assert truncated["error"] == "ValueError"
-    assert all("observation" not in record for record in records[1:])
+    assert all("observation" not in record for record in records[2:])
     assert unsupported["http_status"] == 400 and unsupported["error"] == "HTTPStatusError"
     assert unsupported["request_id"] is None
     assert "provider_error" not in unsupported

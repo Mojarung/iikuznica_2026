@@ -3,8 +3,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } 
 import { useEffect, useRef, useState } from "react";
 import { checkDate, photoPath, request, type Profile } from "./api";
 
-export function ChatPhoto({ profile, dialogId, id, number, addedAt, checkedAt, enabled }: {
-  profile: Profile; dialogId: string; id: string; number?: number; addedAt: string; checkedAt?: string; enabled: boolean;
+export function ChatPhoto({ profile, dialogId, id, number, addedAt, checkedAt, reference, enabled }: {
+  profile: Profile; dialogId: string; id: string; number?: number; addedAt: string; checkedAt?: string;
+  reference?: boolean; enabled: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
@@ -42,7 +43,7 @@ export function ChatPhoto({ profile, dialogId, id, number, addedAt, checkedAt, e
         <img src={url} alt="Снимок для осмотра" onError={() => { setUrl(""); setFailed(true); }}/>
       </DialogTrigger>
       <DialogContent className="photo-dialog sm:max-w-2xl" finalFocus={opener}>
-        <DialogTitle>Снимок для осмотра</DialogTitle>
+        <DialogTitle>{reference ? "Фото для сравнения" : "Снимок для осмотра"}</DialogTitle>
         <DialogDescription>{number !== undefined && "Кадр №" + number + " · "}{checkDate(addedAt)}</DialogDescription>
         <img src={url} alt="Снимок для осмотра"/>
       </DialogContent>
@@ -50,7 +51,7 @@ export function ChatPhoto({ profile, dialogId, id, number, addedAt, checkedAt, e
       <small>Снимок недоступен.</small>{" "}
       <Button variant="link" onClick={() => setAttempt(value => value + 1)}>Повторить загрузку</Button>
     </div> : <small>{!enabled ? "Фотоосмотр выключен" : "Загружаю снимок"}</small>}
-    <small>{number !== undefined && `Кадр №${number} · `}Фото добавлено {checkDate(addedAt)}</small>
-    {checkedAt && <small>Аудиопроверка {checkDate(checkedAt)}</small>}
+    <small>{number !== undefined && `Кадр №${number} · `}{reference ? "Для сравнения" : "Фото добавлено"} {checkDate(addedAt)}</small>
+    {!reference && checkedAt && <small>Аудиопроверка {checkDate(checkedAt)}</small>}
   </div>;
 }

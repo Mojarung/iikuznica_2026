@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.agent.chat_completion import request_structured
 from app.agent.evidence import mentioned_engines, question_parts, unusable_diagnosis_reason
-from app.agent.photo_inspection import ENGINE as PHOTO_ENGINE, inspection_context
+from app.agent.photo_inspection import ENGINE as PHOTO_ENGINE, RESHOOT_DRAIN, inspection_context
 from app.agent.yamz_236 import latest_marks_result, marks_result, timing_case, timing_source
 from app.api.dependencies import Profile, database, profile
 from app.integrations.ml import DiagnosisError, diagnosis_conflict
@@ -500,6 +500,44 @@ def history_reply(conn, row, question):
     return {"kind": "history", "text": text}
 
 
+class PhotoQuestion(BaseModel):
+    action: Literal["photo_fact", "photo_angle", "manual_question", "other"]
+
+
+def photo_question_reply(agent, row, question):
+    settings = agent.settings
+    if (not settings.photo_guidance_v2 or not settings.dialog_context_model or row["engine"] != PHOTO_ENGINE):
+        return None
+    recent = row["messages"][-8:]
+    photo = next((message for message in reversed(recent) if message.get("photo_added_at")), None)
+    if photo is None or not agent.model_slots.acquire(blocking=False):
+        return None
+    try:
+        choice, _ = request_structured(
+            agent.text_http, settings.reader_base_url or settings.llm_base_url or "http://127.0.0.1:11434",
+            settings.dialog_context_model, PhotoQuestion,
+            "Определи источник ответа. manual_question, если механик спрашивает характеристику, устройство "
+            "или порядок обслуживания. Такой вопрос остаётся справочным даже сразу после загрузки фото. "
+            "photo_fact, если спрашивает про видимую форму или что из неё можно заключить. "
+            "photo_angle, если просит показать, что или как снять камерой. other для приветствий и прочего. "
+            "Только классифицируй.",
+            json.dumps({"question": question, "previous_caption": photo["text"]}, ensure_ascii=False),
+            num_predict=70, timeout=6,
+        )
+    except (httpx.HTTPError, TypeError, ValueError, KeyError):
+        return None
+    finally:
+        agent.model_slots.release()
+    if choice.action not in {"photo_fact", "photo_angle"}:
+        return None
+    text = RESHOOT_DRAIN
+    if photo.get("photo_reference"):
+        text = "Этот кадр сохранён как пример. На выбранной машине " + text[0].lower() + text[1:]
+    if choice.action == "photo_fact":
+        text = "По одному снимку нельзя подтвердить активную течь или определить тип жидкости. " + text
+    return {"kind": "photo", "text": text, "evidence": []}
+
+
 @router.post("/{dialog_id}/diagnose")
 @router.post("/{dialog_id}/messages")
 def run_turn(
@@ -521,8 +559,9 @@ def run_turn(
         history = None
         manual_part = None
         if is_question:
+            history = photo_question_reply(app.state.agent, row, body.question)
             with app.state.pool.connection() as conn:
-                history = history_reply(conn, row, body.question) or selected_record_reply(conn, row, body.question)
+                history = history or history_reply(conn, row, body.question) or selected_record_reply(conn, row, body.question)
             if not history and (source := record_followup_action(app.state.agent, row, body.question)):
                 action, manual_part = source
                 with app.state.pool.connection() as conn:

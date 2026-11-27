@@ -12,7 +12,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.agent.photo_inspection import (
-    ASSESSMENT_TEXT, ENGINE, MAX_BODY_BYTES, MAX_PHOTO_BYTES, InspectionFinding, PhotoObservation,
+    ASSESSMENT_TEXT, ENGINE, MAX_BODY_BYTES, MAX_PHOTO_BYTES, RESHOOT_DRAIN, InspectionFinding, PhotoObservation,
     followup_instruction, inspection_context, inspection_instruction, normalize_photo, result_instruction,
 )
 from app.api.dependencies import Profile, profile
@@ -30,6 +30,7 @@ class PhotoFields(Version):
     photo_id: UUID
     caption: str = Field(max_length=1000)
     inspection_photo_id: UUID | None = None
+    origin: Literal["vehicle", "reference"] | None = None
 
 
 class Confirmation(Version):
@@ -43,7 +44,8 @@ class InspectionResult(Version):
 
 
 def latest_photo_id(row):
-    return next((message.get("photo_id") for message in reversed(row["messages"]) if message.get("photo_added_at")), None)
+    return next((message["photo_id"] for message in reversed(row["messages"])
+                 if message.get("photo_added_at") and not message.get("photo_reference")), None)
 
 
 def enabled(request):
@@ -90,19 +92,20 @@ async def read_form(request):
             yield chunk
 
     try:
-        form = await MultiPartParser(request.headers, bounded_stream(), max_files=1, max_fields=4).parse()
+        form = await MultiPartParser(request.headers, bounded_stream(), max_files=1, max_fields=5).parse()
         try:
             keys = {"version", "photo_id", "caption", "photo"}
-            if "inspection_photo_id" in form:
-                keys.add("inspection_photo_id")
+            keys.update({"inspection_photo_id", "origin"}.intersection(form.keys()))
             if (len(form.multi_items()) != len(keys) or set(form.keys()) != keys
                     or not isinstance(form["photo"], UploadFile)
                     or any(not isinstance(form[key], str) for key in keys - {"photo"})):
                 raise ValueError("Invalid form fields")
             fields = PhotoFields(
                 version=form["version"], photo_id=form["photo_id"], caption=form["caption"].strip(),
-                inspection_photo_id=form.get("inspection_photo_id"),
+                inspection_photo_id=form.get("inspection_photo_id"), origin=form.get("origin"),
             )
+            if fields.origin == "reference" and fields.inspection_photo_id:
+                raise HTTPException(422, "Справочный кадр нельзя привязать к осмотру машины.")
             file = form["photo"]
             data = await file.read(MAX_PHOTO_BYTES + 1)
             if len(data) > MAX_PHOTO_BYTES:
@@ -139,15 +142,22 @@ def start_photo(pool, user, dialog_id, fields, digest):
         return row, None
 
 
-def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | None, digest):
+def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | None, digest, *, vision_failed=False):
     if observation is None:
         assessment = "confirm_candidate"
         text = "Фото сохранено. Подтвердите, если на снимке водяной насос выбранной машины."
+        if vision_failed:
+            text = "Фото сохранено. Анализ снимка недоступен. Подтвердите насос вручную, если он на выбранной машине."
         structured_observation = {}
     else:
         assessment = observation.assessment()
         text = ASSESSMENT_TEXT[assessment]
+        if assessment == "confirm_candidate" and observation.view == "context_missing":
+            text = ASSESSMENT_TEXT["context_missing"] + " Можно подтвердить вручную, если вы узнаёте насос выбранной машины."
         structured_observation = observation.model_dump()
+    if fields.origin == "reference":
+        assessment = "reference_photo"
+        text = ASSESSMENT_TEXT[assessment]
     with pool.connection() as conn, conn.transaction():
         require_photo_claim(conn, user, row)
         created = conn.execute(
@@ -156,16 +166,23 @@ def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | No
             (row["dialog_id"], fields.photo_id, digest, jpeg, assessment, Jsonb(structured_observation)),
         ).fetchone()["created_at"]
         photo = {"kind": "photo", "photo_id": str(fields.photo_id)}
-        if fields.inspection_photo_id:
+        if assessment == "reference_photo":
+            photo["photo_reference"] = True
+        elif fields.inspection_photo_id:
             photo["inspection_photo_id"] = str(fields.inspection_photo_id)
             if observation is None:
                 text = "Кадр добавлен к осмотру. Запишите, что удалось увидеть или измерить."
+                if vision_failed:
+                    text = ("Кадр сохранён. Анализ недоступен. " + RESHOOT_DRAIN
+                            + " Если уже проверили участок очно, запишите результат вручную.")
             else:
                 context = inspection_context(row["messages"]) or {}
                 text = followup_instruction(observation, context.get("latest_result"))
             assessment = "followup_photo"
         messages = [
-            photo | {"role": "user", "text": fields.caption or "Фото для осмотра",
+            photo | {"role": "user", "text": fields.caption or (
+                "Фото для сравнения" if fields.origin == "reference" else "Фото для осмотра"
+            ),
                      "photo_added_at": created.isoformat(), "photo_audio_checked_at": row["checked_at"].isoformat()},
             assistant_message(photo | {"text": text, "photo_stage": assessment, "evidence": []}),
         ]
@@ -180,6 +197,8 @@ async def upload_photo(dialog_id: UUID, request: Request, user: Profile = Depend
     fields, data, media_type = await read_form(request)
     caption = fields.caption.encode("utf-8")
     digest = sha256()
+    if fields.origin == "reference":
+        digest.update(b"\xff\xff\xff\xfe")
     if fields.inspection_photo_id:
         # Reserve a prefix larger than any allowed caption length.
         digest.update(b"\xff\xff\xff\xff" + fields.inspection_photo_id.bytes)
@@ -207,16 +226,19 @@ async def upload_photo(dialog_id: UUID, request: Request, user: Profile = Depend
             if replay is not None or cancelled:
                 return replay
             observation = None
-            if not state.settings.photo_chat_manual_only:
+            vision_failed = False
+            if not state.settings.photo_chat_manual_only and fields.origin != "reference" and not cancelled:
                 network = asyncio.create_task(observe_photo(state.vision_http, state.settings, jpeg))
                 try:
                     observation = await network
-                except (TimeoutError, httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
-                    raise HTTPException(503, RETRY) from exc
+                except (TimeoutError, httpx.HTTPError, TypeError, ValueError, KeyError, IndexError) as exc:
+                    if not state.settings.photo_guidance_v2:
+                        raise HTTPException(503, RETRY) from exc
+                    vision_failed = True
             if cancelled:
                 return
             result = await run_in_threadpool(
-                save_photo, state.pool, user, row, fields, jpeg, observation, digest,
+                save_photo, state.pool, user, row, fields, jpeg, observation, digest, vision_failed=vision_failed,
             )
             saved = True
             return result

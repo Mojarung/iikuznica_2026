@@ -34,21 +34,28 @@ async function testImage(page: Page, width: number, height: number, mimeType: "i
 
 async function selectVehicle(page: Page, number: string) {
   await page.getByRole("button", { name: /Сменить машину|Выбрать машину/ }).click();
-  await page.getByRole("searchbox", { name: "Поиск машины" }).fill(number);
-  await page.getByRole("button", { name: new RegExp(number) }).click();
+  const picker = page.getByRole("dialog", { name: "Выбрать машину" });
+  await picker.getByRole("searchbox", { name: "Поиск машины" }).fill(number);
+  await picker.getByRole("button", { name: new RegExp(number) }).click();
 }
 
 async function startChat(page: Page) {
   await page.goto("/");
   await selectVehicle(page, "O727CA198");
   await page.getByRole("button", { name: /^Дата проверки/ }).click();
-  await page.getByRole("button", { name: /S-0051/ }).click();
+  await page.getByRole("dialog", { name: "Выбрать проверку" }).getByRole("button", { name: /S-0051/ }).click();
   await expect(page.getByRole("button", { name: "Добавить фото", exact: true })).toBeVisible();
 }
 
 async function ask(page: Page, question: string) {
   await page.getByRole("textbox", { name: "Вопрос механику" }).fill(question);
   await page.getByRole("button", { name: "Отправить", exact: true }).click();
+}
+
+async function submitVehiclePhoto(page: Page) {
+  const origin = page.getByRole("radio", { name: "С этой машины" });
+  if (!(await origin.isChecked())) await origin.check();
+  await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
 }
 
 async function openSource(page: Page, num: number) {
@@ -98,7 +105,7 @@ test.describe("Фотоосмотр через браузер и реальны�
     await page.getByLabel("Файл для фотоосмотра").setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
     await expect(page.getByAltText("Предпросмотр фото")).toBeVisible();
     await page.getByRole("textbox", { name: "Заметка к снимку" }).fill("На корпусе вижу влажный след.");
-    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await submitVehiclePhoto(page);
     const log = page.getByRole("log");
     const confirm = page.getByRole("button", { name: "Подтвердить насос" });
     await expect(confirm).toBeVisible();
@@ -132,8 +139,9 @@ test.describe("Фотоосмотр через браузер и реальны�
     await page.getByRole("button", { name: "Отправить", exact: true }).click();
     await expect(log.getByText("Две капли за 3 минуты.")).toBeVisible();
     await page.getByLabel("Файл для фотоосмотра").setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
+    await page.getByRole("radio", { name: "С этой машины" }).check();
     await page.getByRole("checkbox", { name: "Это тот же насос" }).check();
-    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await submitVehiclePhoto(page);
     await expect(log.getByText(/определить место выхода и тип жидкости/)).toBeVisible();
     await expect(log.getByText(/PDF 223/)).toHaveCount(0);
     await page.getByRole("checkbox", { name: "Результат осмотра" }).check();
@@ -166,12 +174,12 @@ test.describe("Фотоосмотр через браузер и реальны�
     await startChat(page);
     const input = page.getByLabel("Файл для фотоосмотра");
     await input.setInputFiles(await testImage(page, 240, 320, "image/png"));
-    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await submitVehiclePhoto(page);
     const log = page.getByRole("log");
     await expect(log.getByText(/Переснимите при хорошем освещении/)).toBeVisible();
     await expect(log.getByText(/PDF 162/)).toHaveCount(0);
     await input.setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
-    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await submitVehiclePhoto(page);
     await page.getByRole("button", { name: "Другой узел" }).click();
     await expect(log.getByText(/Сфотографируйте водяной насос и участок под ним/)).toBeVisible();
     await expect(log.getByText(/PDF 162/)).toHaveCount(0);
@@ -189,16 +197,16 @@ test.describe("Фотоосмотр через браузер и реальны�
     await startChat(page);
     const log = page.getByRole("log");
     const photoInput = page.getByLabel("Файл для фотоосмотра");
-    const sendPhoto = page.getByRole("button", { name: "Отправить на фотоосмотр" });
     const resultMode = page.getByRole("checkbox", { name: "Результат осмотра" });
     const finding = page.getByLabel("Что подтверждено");
 
     async function upload(caption: string, linked = false) {
       await photoInput.setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
+      await page.getByRole("radio", { name: "С этой машины" }).check();
       if (linked) await page.getByRole("checkbox", { name: "Это тот же насос" }).check();
       await page.getByRole("textbox", { name: "Заметка к снимку" }).fill(caption);
       const response = page.waitForResponse(item => item.url().endsWith("/photo-messages"));
-      await sendPhoto.click();
+      await submitVehiclePhoto(page);
       await expect(log.getByText(caption, { exact: true })).toBeVisible();
       return (await response).json();
     }
@@ -217,7 +225,7 @@ test.describe("Фотоосмотр через браузер и реальны�
 
     await photoInput.setInputFiles({ name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from("invalid") });
     const failed = page.waitForResponse(item => item.url().endsWith("/photo-messages"));
-    await sendPhoto.click();
+    await submitVehiclePhoto(page);
     expect((await failed).status()).toBe(422);
     await page.getByRole("button", { name: "Убрать", exact: true }).click();
     await resultMode.check();
@@ -260,9 +268,10 @@ test.describe("Фотоосмотр через браузер и реальны�
 
     async function upload(caption: string, linked = false) {
       await page.getByLabel("Файл для фотоосмотра").setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
+      await page.getByRole("radio", { name: "С этой машины" }).check();
       if (linked) await page.getByRole("checkbox", { name: "Это тот же насос" }).check();
       await page.getByRole("textbox", { name: "Заметка к снимку" }).fill(caption);
-      await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+      await submitVehiclePhoto(page);
       await expect(log.getByText(caption, { exact: true })).toBeVisible();
     }
 
@@ -326,7 +335,7 @@ test.describe("Фотоосмотр через браузер и реальны�
     await expect(page.getByRole("textbox", { name: "Заметка к снимку" })).toHaveValue(note);
     await expect(page.getByRole("button", { name: "Заменить фото" })).toBeVisible();
     await expect(page.getByRole("log").getByText(note, { exact: true })).toHaveCount(0);
-    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await submitVehiclePhoto(page);
     await expect(page.getByRole("log").getByText(note, { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Подтвердить насос" })).toBeVisible();
 
@@ -350,7 +359,7 @@ test.describe("Фотоосмотр через браузер и реальны�
     const log = page.getByRole("log");
     await page.getByLabel("Файл для фотоосмотра").setInputFiles(process.env.PHOTO_E2E_IMAGE!);
     await page.getByRole("textbox", { name: "Заметка к снимку" }).fill("Кадр насоса для ручной проверки.");
-    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await submitVehiclePhoto(page);
     await expect(log.getByText("Фото сохранено. Подтвердите, если на снимке водяной насос выбранной машины.")).toBeVisible();
     await expect(log.getByText(/PDF 162|PDF 223/)).toHaveCount(0);
     await page.getByRole("button", { name: "Подтвердить насос" }).click();
@@ -363,6 +372,53 @@ test.describe("Фотоосмотр через браузер и реальны�
     await page.screenshot({ path: info.outputPath("manual-pdf162.png") });
   });
 
+  test("справочное фото сохраняется отдельно от живого осмотра", async ({ page }, info) => {
+    test.skip(manual, "Photo origin is covered in the fixture and live modes");
+    test.skip(live && (!process.env.PHOTO_E2E_IMAGE || !process.env.PHOTO_E2E_REFERENCE_IMAGE),
+      "Set both real JPEG inputs for live mode");
+    test.setTimeout(120_000);
+    await startChat(page);
+    const input = page.getByLabel("Файл для фотоосмотра");
+    const log = page.getByRole("log");
+    await input.setInputFiles(live ? process.env.PHOTO_E2E_IMAGE! : await testImage(page, 320, 240, "image/jpeg"));
+    await expect(page.getByRole("button", { name: "Отправить на фотоосмотр" })).toBeDisabled();
+    await expect(page.getByRole("radio", { name: "С этой машины" })).not.toBeChecked();
+    await page.screenshot({ path: info.outputPath("photo-origin-draft.png") });
+    await submitVehiclePhoto(page);
+    await page.getByRole("button", { name: "Подтвердить насос" }).click({ timeout: 35_000 });
+    await expect(log.getByText(/PDF 162/)).toBeVisible();
+    await page.getByRole("checkbox", { name: "Результат осмотра" }).check();
+    await page.getByLabel("Что подтверждено").selectOption("dry_trace");
+    await page.getByRole("textbox", { name: "Результат осмотра" }).fill("Контрольный результат: вижу сухой след.");
+    await page.getByRole("button", { name: "Отправить", exact: true }).click();
+    await expect(log.getByText("Контрольный результат: вижу сухой след.")).toBeVisible();
+
+    await input.setInputFiles(live ? process.env.PHOTO_E2E_REFERENCE_IMAGE! : await testImage(page, 240, 320, "image/jpeg"));
+    const origin = page.getByRole("radio", { name: "Для сравнения" });
+    await origin.check();
+    await expect(page.getByRole("checkbox", { name: "Это тот же насос" })).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Заметка к снимку" }).fill("Влажный след на другой машине.");
+    const response = page.waitForResponse(response => response.url().endsWith("/photo-messages"));
+    await page.getByRole("button", { name: "Отправить фото для сравнения" }).click();
+    const saved = await response;
+    expect(saved.status()).toBe(200);
+    const state = await saved.json();
+    expect(state.messages.at(-2)).toMatchObject({ photo_reference: true });
+    expect(state.messages.at(-2)).not.toHaveProperty("inspection_photo_id");
+    await expect(log.getByText(/Кадр №2 · Для сравнения/)).toBeVisible();
+    await expect(log.getByText(/Текущее наблюдение · кадр №1/)).toBeVisible();
+    await expect(log.getByText(/PDF 223/)).toHaveCount(0);
+
+    await page.reload();
+    await expect(log.getByText("Влажный след на другой машине.")).toBeVisible();
+    await expect(log.getByText(/Текущее наблюдение · кадр №1/)).toBeVisible();
+    await expect(page.getByRole("checkbox", { name: "Результат осмотра" })).toBeVisible();
+    await writeFile(info.outputPath("transcript.txt"), await log.innerText());
+    await openSource(page, 162);
+    await expect(page.getByRole("img", { name: /страница 162/i })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("reference-pdf162.png") });
+  });
+
   test("живой Ollama отвечает на загруженный снимок", async ({ page }, info) => {
     test.skip(!live || !process.env.PHOTO_E2E_IMAGE, "Set PHOTO_E2E_MODE=live and PHOTO_E2E_IMAGE");
     test.setTimeout(60_000);
@@ -372,7 +428,7 @@ test.describe("Фотоосмотр через браузер и реальны�
     await page.getByLabel("Файл для фотоосмотра").setInputFiles(process.env.PHOTO_E2E_IMAGE!);
     const started = Date.now();
     const response = page.waitForResponse(result => result.url().endsWith("/photo-messages"));
-    await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+    await submitVehiclePhoto(page);
     const log = page.getByRole("log");
     const status = (await response).status();
     const expectedTimeout = process.env.PHOTO_E2E_EXPECT_TIMEOUT;

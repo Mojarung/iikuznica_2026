@@ -175,6 +175,57 @@ def test_photo_commit_confirmation_and_owner(pg):
     asyncio.run(run())
 
 
+def test_reference_photo_does_not_replace_the_inspection(pg):
+    seed(pg)
+    calls = []
+
+    def vision_request(request):
+        calls.append(request)
+        return visible_pump(request)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(vision_request)) as model:
+            app = create_app(Settings(photo_chat_enabled=True), pool=pg, knowledge=Manual(), vision_http=model)
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+            ) as client:
+                url = await create_dialog(client)
+                candidate = photo_body(1)
+                first = (await client.post(url + "/photo-messages", **candidate)).json()
+                first_id = candidate["data"]["photo_id"]
+                reference = photo_body(2)
+                reference["data"]["origin"] = "reference"
+                reference_id = reference["data"]["photo_id"]
+                invalid = reference | {"data": reference["data"] | {"inspection_photo_id": first_id}}
+                assert (await client.post(url + "/photo-messages", **invalid)).status_code == 422
+
+                response = await client.post(url + "/photo-messages", **reference)
+                assert response.status_code == 200
+                state = response.json()
+                assert state["messages"][-2]["photo_reference"] is True
+                assert state["messages"][-1]["photo_stage"] == "reference_photo"
+                assert state["messages"][-1]["evidence"] == []
+                assert state["photo_inspection"] == first["photo_inspection"]
+                assert (await client.post(url + "/photo-messages", **reference)).json() == state
+                changed = reference | {"data": reference["data"] | {"origin": "vehicle"}}
+                assert (await client.post(url + "/photo-messages", **changed)).status_code == 409
+                ref_url = f"{url}/photos/{reference_id}"
+                assert (await client.get(ref_url)).status_code == 200
+                decision = {"version": state["version"], "decision": "confirmed"}
+                assert (await client.post(ref_url + "/confirmation", json=decision)).status_code == 409
+
+                confirmed = await client.post(f"{url}/photos/{first_id}/confirmation", json=decision)
+                assert confirmed.status_code == 200
+                state = confirmed.json()
+                assert state["photo_inspection"]["latest_photo_id"] == first_id
+                result = {"version": state["version"], "result_id": str(uuid4()), "finding": "coolant_from_drain",
+                          "text": "ОЖ подтверждена"}
+                assert (await client.post(ref_url + "/results", json=result)).status_code == 409
+                assert (await client.get(url)).json() == state
+                assert len(calls) == 1
+    asyncio.run(run())
+
+
 def test_total_model_deadline_releases_photo_turn(pg, monkeypatch):
     seed(pg)
     monkeypatch.setattr(vision, "DEADLINE_SECONDS", .05)
