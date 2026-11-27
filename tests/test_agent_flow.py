@@ -15,6 +15,33 @@ class Manuals:
         }]
 
 
+def test_read_only_record_question_uses_selected_session_and_keeps_it_in_context(pg):
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.fleet.seed import read_fleet, seed_fleet
+    from app.main import create_app
+
+    with pg.connection() as conn:
+        seed_fleet(conn, "demo", read_fleet(Path("vendor/neurodvs/data/vehicles.json")))
+
+    def unexpected(request):
+        pytest.fail(f"reading a stored check must not call {request.url.path}")
+
+    with httpx.Client(transport=httpx.MockTransport(unexpected)) as upstream, TestClient(
+        create_app(Settings(), pool=pg, knowledge=Manuals(), http=upstream),
+    ) as api:
+        dialog = api.post("/api/dialogs", json={"vehicle_id": "E069PP47", "session_id": "S-0134"}).raise_for_status().json()
+        url = f"/api/dialogs/{dialog['dialog_id']}/messages"
+        for question in ("Что в открытой проверке, аномалию отметили?", "А какая у модели уверенность?"):
+            dialog = api.post(url, json={"version": dialog["version"], "question": question}).raise_for_status().json()
+            reply = dialog["messages"][-1]["text"]
+            assert "S-0134" in reply and "0,74" in reply and "норма" in reply
+            assert dialog["diagnosis"] is None and dialog["ticket"] is None
+
+
 def test_refusal_does_not_attach_an_unrelated_page_from_the_same_engine():
     from app.agent.evidence import NO_EVIDENCE
     from app.agent.graph import Agent
