@@ -254,8 +254,14 @@ ANSWER_PROMPT = (
 )
 
 
-def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=12, verify=False):
+def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=12, verify=False,
+                original_question=None):
     start = perf_counter()
+    search_question = question
+    reference = {}
+    if original_question and original_question != question:
+        reference = {"resolved_reference": question}
+        question = original_question
     selected, used = [], 0
     for hit in fragments[:16]:
         hit = instruction_window(hit)
@@ -284,7 +290,7 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
         prompt_tokens += body.get("prompt_eval_count") or 0
         return schema.model_validate_json(body["message"]["content"])
 
-    payload = {"engine": engine, "question": question, "fragments": [
+    payload = {"engine": engine, "question": question, **reference, "fragments": [
         {"fragment": index, "page": hit.get("pdf_page"), "section": hit.get("section", ""),
          "text": hit["text"]} for index, hit in enumerate(fragments, 1)
     ]}
@@ -293,17 +299,24 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
     implicit_parts = any(re.match(r"(?:[а-яё]+\s+ли\b|(?:уточните|укажите|назовите|добавьте)\s+"
                                   r"(?:также|ещ[её])\b)", part, re.I) for part in parts)
     identity = " " + REFERENCE_IDENTITY if may_reference_position(question) else ""
-    answer_prompt, review_prompt, review_requirements = ANSWER_PROMPT + identity, REVIEW_PROMPT + identity, {}
+    reference_rule = (
+        " Вопрос пользователя находится в question. resolved_reference помогает определить объект или режим. "
+        "Он не меняет просьбу пользователя. Если в question спрашивают, что уже подтверждено "
+        "у выбранной машины, одной общей инструкции недостаточно."
+    ) if reference else ""
+    answer_prompt = ANSWER_PROMPT + identity + reference_rule
+    review_prompt = REVIEW_PROMPT + identity + reference_rule
+    review_requirements = dict(reference)
     if implicit_parts:
         answer_prompt += (" Для каждого required_parts приведи краткую выдержку. Один фрагмент может "
                           "доказывать несколько ответов. Ищи отдельные пункты и определения узла.")
         review_prompt += (" Проверь каждый пункт required_parts. Вопрос «входит ли» требует прямого "
                           "подтверждения включения или исключения.")
-        review_requirements = {"required_parts": parts}
+        review_requirements["required_parts"] = parts
     if not verify:
         for item, hit in zip(payload["fragments"], fragments):
             item["lines"] = dict(enumerate(item.pop("text").splitlines(), 1))
-        selection = ask(Selection, PROMPT + identity, payload, 256)
+        selection = ask(Selection, PROMPT + identity + reference_rule, payload, 256)
         reply = render_selection(engine, question, fragments, selection)
         review = None
     else:
@@ -343,17 +356,17 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
         if not reply:
             # When synthesis fails, select evidence directly. Keeping the source
             # line numbers avoids a second attempt to paraphrase technical details.
-            subset = recovery_fragments(question, fragments, selection,
+            subset = recovery_fragments(search_question, fragments, selection,
                                         reconsider_sources=review in {"wrong_conditions", "missing_fact"}
                                         or not selection.passages)
             if subset:
                 lines = [{"fragment": i, "section": hit.get("section"), "lines": dict(enumerate(hit["text"].splitlines(), 1))}
                          for i, hit in enumerate(subset, 1)]
-                spans = ask(Selection, PROMPT + identity + " Сверь точное название узла по тексту, заголовку и подписям "
+                spans = ask(Selection, PROMPT + identity + reference_rule + " Сверь точное название узла по тексту, заголовку и подписям "
                             "на этой странице. Для каждого запрошенного действия найди его собственное "
                             "предписание. Для одной установки нужны несколько пунктов, если вопрос охватывает "
                             "разные детали или операции. Их цитаты могут находиться на соседних страницах.",
-                            {"engine": engine, "question": question, "required_parts": parts,
+                            {"engine": engine, "question": question, **reference, "required_parts": parts,
                              "fragments": lines}, 300)
                 extracted = render_selection(engine, question, subset, spans)
                 if extracted:

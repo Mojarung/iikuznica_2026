@@ -261,3 +261,31 @@ def test_unverified_passage_does_not_hide_reader_failure(monkeypatch, error):
     assert result["kind"] == "error"
     assert "Повторите вопрос" in result["text"]
     assert result["evidence"] == []
+
+
+def test_resolved_reference_is_used_for_search_and_not_for_the_procedure_guard(monkeypatch):
+    from app.agent import graph
+
+    original = "То есть на этой машине соединение уже точно герметично?"
+    resolved = "Проверка герметичности соединения после замены водосборника"
+    searched = []
+    reviewed = []
+
+    class Knowledge:
+        def search(self, fleet, engine, question):
+            searched.append(question)
+            return []
+
+    def check_procedure(engine, question, sources):
+        reviewed.append(question)
+        return None
+
+    monkeypatch.setattr(graph, "procedure_reply", check_procedure)
+    agent = Agent(Settings(reader_model=None, dialog_context_model=None), None, Knowledge())
+    result = agent.search({
+        "intent": "question", "fleet_id": "demo", "engine": "ЯМЗ-536",
+        "question": original, "search_question": resolved, "context_question": resolved,
+    })
+    assert searched == [resolved]
+    assert reviewed == [original]
+    assert result["reply"]["evidence"] == []

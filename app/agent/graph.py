@@ -294,9 +294,13 @@ class Agent:
             )))
         else:
             question = state.get("search_question") or state["question"]
+        search_question = question
+        if not automatic and state.get("context_question"):
+            # Use resolved references to find sources. Judge the answer against the user's actual request.
+            question = state["question"]
         start = perf_counter()
         try:
-            candidates = self.knowledge.search(state["fleet_id"], state["engine"], question)
+            candidates = self.knowledge.search(state["fleet_id"], state["engine"], search_question)
         except Exception as exc:
             log.warning("manual_search_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
             return {"reply": {"kind": "error", "evidence": [],
@@ -420,22 +424,23 @@ class Agent:
             if not self.model_slots.acquire(blocking=False):
                 return None
             try:
+                search_question = (state.get("search_question") or question) if state.get("context_question") else question
                 if hasattr(self.knowledge, "reader_passages"):
                     anchors = [item for item in state.get("context_evidence", []) if item.get("source_sha256")]
                     if anchors:
                         candidates = self.knowledge.reader_passages(
-                            state["fleet_id"], state["engine"], [*anchors[:2], *candidates[:3]], question, limit=7,
+                            state["fleet_id"], state["engine"], [*anchors[:2], *candidates[:3]], search_question, limit=7,
                         )
                     else:
                         candidates = self.knowledge.reader_passages(
-                            state["fleet_id"], state["engine"], candidates[:5], question,
+                            state["fleet_id"], state["engine"], candidates[:5], search_question,
                         )
                 fragments = reader_fragments(state["engine"], candidates)
                 if not fragments:
                     return None
                 reply, details = read_quotes(
                     self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
-                    self.settings.reader_model, state["engine"], question, fragments, verify=True, timeout=20,
+                    self.settings.reader_model, state["engine"], search_question, fragments, verify=True, timeout=20, original_question=question,
                 )
                 log.info("manual_reader trace_id=%s elapsed_ms=%s accepted=%s", state.get("trace_id"),
                          details["elapsed_ms"], bool(reply))
