@@ -382,6 +382,52 @@ def test_only_own_dialog_can_supply_subject_for_a_temperature_follow_up(pg):
     assert not independent["messages"][-1].get("evidence")
 
 
+def test_conversation_persists_without_replacing_the_previous_manual_topic(pg):
+    import json
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.fleet.seed import read_fleet, seed_fleet
+    from app.main import create_app
+
+    technical_question = "Как проверить зазор клапанов?"
+    thanks = "Спасибо, теперь понятно."
+    source_question = "Покажи страницу из предыдущего ответа."
+
+    def respond(request):
+        model_request = json.loads(request.content)
+        payload = model_request["messages"][-1]["content"]
+        if "action" in model_request["format"]["properties"]:
+            answer = {"action": "thanks" if payload == thanks else "request"}
+        else:
+            context = json.loads(payload)
+            assert context["question"] == source_question
+            assert context["previous_topics_newest_first"][0]["question"] == technical_question
+            answer = {"mode": "source", "anchor": 1}
+        return httpx.Response(200, json={"message": {"content": json.dumps(answer)}})
+
+    with pg.connection() as connection:
+        seed_fleet(connection, "demo", read_fleet(Path("vendor/neurodvs/data/vehicles.json")))
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        app = create_app(Settings(dialog_context_model="fixture"), pool=pg, knowledge=Manuals(), http=http)
+        with TestClient(app) as client:
+            selection = {"vehicle_id": "B418HK98", "session_id": "S-0009"}
+            state = client.post("/api/dialogs", json=selection).raise_for_status().json()
+            url = f"/api/dialogs/{state['dialog_id']}"
+            for question in (technical_question, thanks, source_question):
+                state = client.post(url + "/messages", json={
+                    "version": state["version"], "question": question,
+                }).raise_for_status().json()
+            restored = client.get(url).raise_for_status().json()
+    assert restored["messages"] == state["messages"]
+    assistant = [msg for msg in restored["messages"] if msg["role"] == "assistant"]
+    assert assistant[1]["kind"] == "conversation"
+    assert assistant[1]["evidence"] == []
+    assert assistant[2]["evidence"][0]["source_id"] == assistant[0]["evidence"][0]["source_id"]
+
+
 def test_reopen_resumes_interrupted_automatic_search_without_another_ml_call(pg, monkeypatch):
     from pathlib import Path
 
