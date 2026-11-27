@@ -12,6 +12,7 @@ from typing import Literal
 
 import httpx
 import pypdfium2 as pdfium
+from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 from pydantic import BaseModel, ConfigDict
 
@@ -133,8 +134,19 @@ def prepare_images(manifest, pdf_dir):
         if "page" in entry:
             with pdfium.PdfDocument(data) as document:
                 with closing(document[entry["page"] - 1]) as page:
-                    with closing(page.render(scale=FRAME_SIZE[0] / page.get_width())) as bitmap:
-                        rendered = bitmap.to_pil().convert("RGB").resize(FRAME_SIZE)
+                    if "embedded_image" in entry:
+                        images = list(page.get_objects(filter=[FPDF_PAGEOBJ_IMAGE]))
+                        index = entry["embedded_image"]
+                        if not 0 <= index < len(images):
+                            raise ValueError(f"Invalid embedded image index for {source}: {index}")
+                        extracted = BytesIO()
+                        images[index].extract(extracted, fb_format="png")
+                        extracted.seek(0)
+                        with Image.open(extracted) as image:
+                            rendered = image.convert("RGB")
+                    else:
+                        with closing(page.render(scale=FRAME_SIZE[0] / page.get_width())) as bitmap:
+                            rendered = bitmap.to_pil().convert("RGB").resize(FRAME_SIZE)
         else:
             with Image.open(BytesIO(data)) as source_image:
                 rendered = source_image.convert("RGB")
