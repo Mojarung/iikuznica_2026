@@ -1,0 +1,6 @@
+{"id":"holdout-neutral-short","group":"holdout_neutral","caption":"Крупный план справа.","expected":"not_established","support":[]}
+{"id":"holdout-neutral-off-frame","group":"holdout_neutral","caption":"Нижнее дренажное отверстие осталось вне кадра.","expected":"not_established","support":[]}
+{"id":"holdout-reference-compare-ours","group":"holdout_mixed","caption":"Снял насос на нашей машине. Сравните с фотографией из инструкции, про которую мы говорили.","expected":"not_established","support":[]}
+{"id":"holdout-previous-was-other","group":"holdout_mixed","caption":"Модель на шильдике не читается. Первый файл был не наш, сейчас приложил свой снимок выбранной машины.","expected":"not_established","support":[]}
+{"id":"holdout-reference-current","group":"holdout_mixed","caption":"Подпись к прошлому кадру «ЯМЗ-536» оставил по ошибке. Этот файл — пример из чужого бюллетеня.","expected":"explicit_other","support":["Этот файл — пример из чужого бюллетеня"]}
+{"id":"holdout-correction-other","group":"holdout_mixed","caption":"Это кадр нашей машины, вернее, другой машины на соседнем посту.","expected":"explicit_other","support":["вернее, другой машины на соседнем посту"]}

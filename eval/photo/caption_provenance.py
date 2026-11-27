@@ -91,13 +91,25 @@ def main():
         parser.error("Use a loopback Ollama URL without a path")
     counts = Counter()
     totals = Counter()
-    with httpx.Client(trust_env=False) as client, args.output.open("x") as report:
+    raw = {}
+
+    def collect(response):
+        if response.request.url.path == "/api/chat":
+            response.read()
+            raw["http_status"] = response.status_code
+            try:
+                raw["content"] = response.json().get("message", {}).get("content")
+            except (ValueError, AttributeError):
+                raw["content"] = response.text
+
+    with httpx.Client(trust_env=False, event_hooks={"response": [collect]}) as client, args.output.open("x") as report:
         base = args.ollama.rstrip("/")
         version = client.get(base + "/api/version", timeout=5).raise_for_status().json()["version"]
         tags = client.get(base + "/api/tags", timeout=5).raise_for_status().json()["models"]
         digest = next(row["digest"] for row in tags if row["name"] == args.model)
         for case in cases:
-            result = evaluate(client, base, args.model, case)
+            raw.clear()
+            result = evaluate(client, base, args.model, case) | {"raw": dict(raw)}
             counts[case["group"], bool(result["exact"])] += 1
             totals.update({key: int(result[key]) for key in ("exact", "literal_contract", "false_block")})
             totals["attempted"] += 1
