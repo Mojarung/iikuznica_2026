@@ -44,9 +44,8 @@ def topics_from_history(messages, engine):
             continue
         source = evidence[0]
         key = (source.get("manual_id"), source.get("section"), source.get("pdf_page"))
-        topics = [topic for saved, topic in topics if saved != key] + [
-            (key, Topic(previous_question[:400], evidence, message.get("subject")))
-        ]
+        topics = [(saved, topic) for saved, topic in topics if saved != key]
+        topics.append((key, Topic(previous_question[:400], evidence, message.get("subject"))))
     return [topic for _, topic in reversed(topics[-3:])]
 
 
