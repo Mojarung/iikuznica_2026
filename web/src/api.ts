@@ -90,11 +90,27 @@ export interface Dialog {
   version: number;
   vehicle_id: string;
   session_id: string;
-  messages: { role: "user" | "assistant"; text: string; evidence?: Evidence[]; kind?: string }[];
+  messages: {
+    role: "user" | "assistant"; text: string; evidence?: Evidence[]; kind?: string;
+    photo_id?: string; photo_stage?: string; photo_result_id?: string; photo_added_at?: string; photo_audio_checked_at?: string;
+  }[];
   diagnosis: Diagnosis | null;
   ticket: Ticket | null;
   pending?: boolean;
+  photo_pending?: true;
+  photo_inspection?: {
+    latest_photo_id: string;
+    confirmed_step: { photo_id: string; part: "water_pump"; step: string; source_id: string; pdf_page: number } | null;
+    latest_result: { photo_id: string; text: string } | null;
+    result_available: boolean;
+  };
 }
+
+export type PhotoDecision = "confirmed" | "rejected";
+export type PhotoAction =
+  | { kind: "upload"; id: string; file: File; caption: string; inspectionPhotoId?: string }
+  | { kind: "result"; id: string; resultId: string; text: string }
+  | { kind: "decision"; id: string; decision: PhotoDecision };
 
 export const categoryLabel: Record<Category, string> = {
   normal: "Норма", attention: "Требует внимания", quarantine: "Карантин",
@@ -140,6 +156,7 @@ export function unusableDiagnosis(diagnosis: Diagnosis) {
   return null;
 }
 export const dialogPath = (id: string) => "/dialogs/" + encodeURIComponent(id);
+export const photoPath = (dialogId: string, id: string) => dialogPath(dialogId) + "/photos/" + encodeURIComponent(id);
 export const vehiclePath = (id: string) => "/fleet/" + encodeURIComponent(id);
 
 export class ApiError extends Error {
@@ -149,7 +166,7 @@ export class ApiError extends Error {
 export async function request(profile: Profile, path: string, options: RequestInit = {}) {
   const headers = new Headers(options.headers);
   headers.set("X-Demo-Profile", profile);
-  if (options.body) headers.set("Content-Type", "application/json");
+  if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
   let response: Response;
   try {
     response = await fetch("/api" + path, { ...options, headers });
@@ -160,7 +177,8 @@ export async function request(profile: Profile, path: string, options: RequestIn
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const detail = typeof body?.detail === "string" ? body.detail : undefined;
-    throw new ApiError(response.status, detail || "Стенд не выполнил запрос. Повторите попытку.");
+    throw new ApiError(response.status, detail || (response.status === 413
+      ? "Выберите снимок размером не больше 5 МиБ." : "Стенд не выполнил запрос. Повторите попытку."));
   }
   return response;
 }
@@ -170,3 +188,23 @@ export async function api<T>(profile: Profile, path: string, options?: RequestIn
 }
 
 export const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
+
+export function postPhoto(profile: Profile, dialog: Dialog, action: PhotoAction, signal: AbortSignal) {
+  if (action.kind === "decision") {
+    return api<Dialog>(profile, photoPath(dialog.dialog_id, action.id) + "/confirmation", {
+      ...post({ version: dialog.version, decision: action.decision }), signal,
+    });
+  }
+  if (action.kind === "result") {
+    return api<Dialog>(profile, photoPath(dialog.dialog_id, action.id) + "/results", {
+      ...post({ version: dialog.version, result_id: action.resultId, text: action.text }), signal,
+    });
+  }
+  const body = new FormData();
+  body.set("version", String(dialog.version));
+  body.set("photo_id", action.id);
+  body.set("caption", action.caption);
+  if (action.inspectionPhotoId) body.set("inspection_photo_id", action.inspectionPhotoId);
+  body.set("photo", action.file);
+  return api<Dialog>(profile, dialogPath(dialog.dialog_id) + "/photo-messages", { method: "POST", body, signal });
+}

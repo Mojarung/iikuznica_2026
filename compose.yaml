@@ -10,7 +10,7 @@ x-mock: &mock
 x-app: &app
   image: digital-mechanic-app
   build: .
-  environment:
+  environment: &app-env
     DATABASE_URL: postgresql://mechanic:mechanic@postgres:5432/mechanic
     RABBITMQ_URL: amqp://mechanic:mechanic@rabbitmq:5672/
     QDRANT_URL: http://qdrant:6333
@@ -33,6 +33,11 @@ x-app: &app
 services:
   api:
     <<: *app
+    environment:
+      <<: *app-env
+      PHOTO_CHAT_ENABLED: ${PHOTO_CHAT_ENABLED:-0}
+      PHOTO_VISION_MODEL: ${PHOTO_VISION_MODEL:-qwen3.5:4b}
+      PHOTO_VISION_BASE_URL: ${PHOTO_VISION_BASE_URL:-http://ollama:11434}
     depends_on:
       postgres: {condition: service_healthy}
       mock-ml: {condition: service_healthy}

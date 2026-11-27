@@ -1,9 +1,9 @@
 import { ChatHistory } from "./ChatHistory";
 import { Icon } from "./Icon";
-import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   api, ApiError, type Check, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
-  confidenceMinimum, outcome, post, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
+  confidenceMinimum, outcome, post, postPhoto, type PhotoAction, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
   type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 import { SourcePage } from "./SourcePage";
@@ -11,6 +11,7 @@ import { SourcePreview } from "./SourcePreview";
 import { MachinePicker } from "./MachinePicker";
 import { TicketPreview } from "./TicketPreview";
 import { ChatTurn, ChatWait } from "./ChatTurn";
+import { ChatPhoto } from "./ChatPhoto";
 import "./mechanic.css";
 import "./chat.css";
 
@@ -79,6 +80,18 @@ export function Mechanic({ profile, vehicles, selection }: {
   const [sessions, setSessions] = useState<Check[]>([]);
   const [question, setQuestion] = useState("");
   const [outgoing, setOutgoing] = useState<string>();
+  const [photoEnabled, setPhotoEnabled] = useState(false);
+  const [attachment, setAttachment] = useState<{ file: File; id: string }>();
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [resultMode, setResultMode] = useState(false);
+  const [linkNewFrame, setLinkNewFrame] = useState(false);
+  const [photoError, setPhotoError] = useState("");
+  const [photoStatus, setPhotoStatus] = useState("");
+  const [reconciling, setReconciling] = useState<{ dialogId: string; action: PhotoAction }>();
+  const [photoRetry, setPhotoRetry] = useState<PhotoAction>();
+  const photoInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const photoPicker = useRef<HTMLDialogElement>(null);
   const logPane = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
@@ -96,6 +109,14 @@ export function Mechanic({ profile, vehicles, selection }: {
   const openingSource = useRef<HTMLButtonElement | null>(null);
   const previousSelection = useRef<number | undefined>(undefined);
   const context = vehicles.find((vehicle) => vehicle.vehicle_id === vehicleId);
+  const canAttach = photoEnabled && context?.engine_model === "ЯМЗ-536" && Boolean(sessionId);
+  const lastPhoto = dialog?.messages.filter(message => message.photo_added_at).at(-1)?.photo_id;
+  const inspection = dialog?.photo_inspection;
+  const resultAvailable = canAttach && Boolean(inspection?.result_available);
+  const activeResultMode = resultMode && resultAvailable && !attachment;
+  const photoDecision = dialog?.messages.filter(
+    message => message.photo_id === lastPhoto && ["confirmed", "rejected"].includes(message.photo_stage ?? ""),
+  ).at(-1)?.photo_stage;
   const evidence = dialog?.messages.flatMap((message) => message.evidence ?? []) ?? [];
   const source = linkedSource.dialogId === dialog?.dialog_id
     ? evidence.find((item) => item.source_id === linkedSource.sourceId)
@@ -140,6 +161,25 @@ export function Mechanic({ profile, vehicles, selection }: {
     };
   }, [profile, storageKey]); // Restore only on entry. Fleet selection starts a new context.
 
+  useEffect(() => {
+    const controller = new AbortController();
+    api<{ enabled: boolean }>(profile, "/dialogs/photo-capability", { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setPhotoEnabled(value.enabled); })
+      .catch(() => { if (!controller.signal.aborted) setPhotoEnabled(false); });
+    return () => controller.abort();
+  }, [profile]);
+
+  const previewFile = attachment?.file;
+  useEffect(() => {
+    if (!previewFile) {
+      setPreviewUrl("");
+      return;
+    }
+    const url = URL.createObjectURL(previewFile);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [previewFile]);
+
   useLayoutEffect(() => {
     if (!selection || selection.nonce === previousSelection.current) return;
     previousSelection.current = selection.nonce;
@@ -159,29 +199,71 @@ export function Mechanic({ profile, vehicles, selection }: {
     return () => controller.abort();
   }, [profile, vehicleId]);
 
-  const pendingId = dialog?.pending ? dialog.dialog_id : undefined;
+  const pendingId = reconciling?.dialogId ?? (dialog?.pending ? dialog.dialog_id : undefined);
+  const photoPending = dialog?.photo_pending;
   useEffect(() => {
     if (!pendingId) return;
     const controller = new AbortController();
     pendingRequest.current = controller;
-    let timer: number;
-    const deadline = Date.now() + 20_000;
+    let timer = 0;
+    const photoPolling = Boolean(reconciling || photoPending);
+    const end = window.setTimeout(() => {
+      controller.abort();
+      window.clearTimeout(timer);
+      if (reconciling) {
+        setReconciling(undefined);
+        setPhotoRetry(reconciling.action);
+        setPhotoError("Не удалось проверить, сохранилось ли действие.");
+      } else if (photoPolling) {
+        setError("Не удалось обновить фотоосмотр. Откройте диалог заново.");
+      } else {
+        setDialog(current => current?.dialog_id === pendingId ? { ...current, pending: false } : current);
+      }
+    }, photoPolling ? 45_000 : 20_000);
     async function refresh() {
       try {
         const updated = await api<Dialog>(profile, dialogPath(pendingId!), { signal: controller.signal });
         if (controller.signal.aborted) return;
         setDialog((current) => current?.dialog_id === updated.dialog_id && updated.version >= current.version
-          ? { ...updated, pending: updated.pending && Date.now() < deadline } : current);
-        if (updated.pending && Date.now() < deadline) timer = window.setTimeout(refresh, 650);
+          ? updated : current);
+        if (reconciling) {
+          const action = reconciling.action;
+          if (updated.messages.some(message => message.photo_id === action.id && (
+            action.kind === "upload" ? Boolean(message.photo_added_at) :
+              action.kind === "result" ? message.photo_result_id === action.resultId :
+                message.photo_stage === action.decision
+          ))) {
+            acceptPhoto(action);
+            window.clearTimeout(end);
+            return;
+          }
+          if (action.kind === "decision" && (
+            updated.messages.filter(message => message.photo_added_at).at(-1)?.photo_id !== action.id ||
+            updated.messages.some(message => message.photo_id === action.id &&
+              ["confirmed", "rejected"].includes(message.photo_stage ?? ""))
+          )) {
+            setReconciling(undefined);
+            setPhotoError("Эта проверка изменилась в другом окне.");
+            window.clearTimeout(end);
+            return;
+          }
+        }
+        if (reconciling || updated.pending) timer = window.setTimeout(refresh, 650);
       } catch (failure) {
         if (controller.signal.aborted) return;
+        if (photoPolling && (!(failure instanceof ApiError) || failure.status === 429 || failure.status >= 500)) {
+          timer = window.setTimeout(refresh, 650);
+          return;
+        }
+        window.clearTimeout(end);
+        if (reconciling) setReconciling(undefined);
         setError((failure as Error).message);
         setDialog((current) => current && current.dialog_id === pendingId ? { ...current, pending: false } : current);
       }
     }
-    timer = window.setTimeout(refresh, 650);
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [pendingId, profile]);
+    timer = window.setTimeout(refresh, reconciling ? 0 : 650);
+    return () => { controller.abort(); window.clearTimeout(timer); window.clearTimeout(end); };
+  }, [pendingId, profile, reconciling, reconciling ? undefined : photoPending]);
 
   useEffect(() => {
     const onHistory = () => setLinkedSource(sourceFromLocation());
@@ -207,6 +289,13 @@ export function Mechanic({ profile, vehicles, selection }: {
     setSessionId(sid);
     setDialog(undefined);
     setOutgoing(undefined);
+    setAttachment(undefined);
+    setResultMode(false);
+    setLinkNewFrame(false);
+    setReconciling(undefined);
+    setPhotoRetry(undefined);
+    setPhotoError("");
+    setPhotoStatus("");
     follow.current = true;
     setQuestion("");
     setError("");
@@ -216,17 +305,39 @@ export function Mechanic({ profile, vehicles, selection }: {
     setLinkedSource(sourceFromLocation().sourceId ? clearSourceLocation() : sourceFromLocation());
   }
 
-  async function act(endpoint: "diagnose" | "messages" | "ticket", text?: string) {
-    if (turnRequest.current || dialog?.pending || !vehicleId || !sessionId) return;
+  function acceptPhoto(action: PhotoAction) {
+    if (action.kind === "upload") {
+      setAttachment(undefined);
+      setLinkNewFrame(false);
+    }
+    if (action.kind === "result") setResultMode(false);
+    if (action.kind !== "decision") setQuestion("");
+    setReconciling(undefined);
+    setPhotoRetry(undefined);
+    setPhotoError("");
+  }
+
+  async function act(endpoint: "diagnose" | "messages" | "ticket" | "photo",
+                     text?: string, photo?: PhotoAction, retry = false) {
+    if (turnRequest.current || reconciling || (dialog?.pending && !retry) || !vehicleId || !sessionId) return;
+    if (photo && !canAttach) return;
     const controller = new AbortController();
     const { signal } = controller;
     turnRequest.current = controller;
     setBusy(true);
     setError("");
+    if (photo) {
+      setPhotoError("");
+      setPhotoRetry(undefined);
+      const label = { upload: "Осматриваю фото", result: "Сохраняю результат", decision: "Проверяю руководство" };
+      setPhotoStatus(label[photo.kind]);
+      follow.current = true;
+    }
     if (endpoint === "messages" && text) {
       setOutgoing(text); setQuestion(""); follow.current = true;
     }
     let active = dialog;
+    let submitted = false;
     try {
       if (!active) {
         active = await api<Dialog>(profile, "/dialogs", {
@@ -236,14 +347,23 @@ export function Mechanic({ profile, vehicles, selection }: {
         setDialog(active);
         sessionStorage.setItem(storageKey, active.dialog_id);
       }
-      const updated = await api<Dialog>(profile, dialogPath(active.dialog_id) + "/" + endpoint, {
-        ...post({ version: active.version, ...(text !== undefined ? { question: text } : {}) }), signal,
-      });
+      submitted = true;
+      const updated = photo ? await postPhoto(profile, active, photo, signal)
+        : await api<Dialog>(profile, dialogPath(active.dialog_id) + "/" + endpoint, {
+          ...post({ version: active.version, ...(text !== undefined ? { question: text } : {}) }), signal,
+        });
       if (signal.aborted) return;
       setDialog(updated);
+      if (photo) acceptPhoto(photo);
 
     } catch (failure) {
       if (signal.aborted) return;
+      if (photo) {
+        if (active && submitted && (!(failure instanceof ApiError) || [409, 502, 504].includes(failure.status))) {
+          setReconciling({ dialogId: active.dialog_id, action: photo });
+        } else setPhotoError((failure as Error).message);
+        return;
+      }
       if (endpoint === "messages" && text) setQuestion(draft => draft || text);
       setError((failure as Error).message);
       if (failure instanceof ApiError && failure.status === 409 && active) {
@@ -255,13 +375,50 @@ export function Mechanic({ profile, vehicles, selection }: {
         turnRequest.current = null;
         setOutgoing(undefined);
         setBusy(false);
+        setPhotoStatus("");
       }
     }
   }
 
   function ask(event: FormEvent) {
     event.preventDefault();
-    if (question.trim()) void act("messages", question.trim());
+    const text = question.trim();
+    if (attachment) {
+      const inspectionPhotoId = linkNewFrame ? inspection?.confirmed_step?.photo_id : undefined;
+      void act("photo", undefined, { kind: "upload", ...attachment, caption: text, inspectionPhotoId });
+    } else if (activeResultMode && lastPhoto && text) {
+      void act("photo", undefined, { kind: "result", id: lastPhoto, resultId: crypto.randomUUID(), text });
+    } else if (text) {
+      void act("messages", text);
+    }
+  }
+
+  function pickPhoto() {
+    if (window.matchMedia("(pointer: coarse)").matches) photoPicker.current?.showModal();
+    else photoInput.current?.click();
+  }
+
+  function selectPhoto(file?: File) {
+    if (!file) return;
+    if (!["image/jpeg", "image/png"].includes(file.type) || file.size > 5 * 1024**2) {
+      setPhotoError("Выберите JPEG или PNG размером до 5 МиБ.");
+      return;
+    }
+    setPhotoRetry(undefined);
+    setPhotoError("");
+    setResultMode(false);
+    setAttachment({ file, id: crypto.randomUUID() });
+    composer.current?.focus();
+  }
+
+  function pastePhoto(event: ClipboardEvent<HTMLFormElement>) {
+    if (!canAttach || locked || dialog?.pending) return;
+    const clipboard = event.clipboardData;
+    const image = Array.from(clipboard.files).find(file => file.type.startsWith("image/"))
+      ?? Array.from(clipboard.items).find(item => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
+    if (!image) return;
+    event.preventDefault();
+    selectPhoto(image);
   }
 
   function openSource(entry: Evidence, opener: HTMLButtonElement) {
@@ -279,7 +436,7 @@ export function Mechanic({ profile, vehicles, selection }: {
 
   const visibleChecks = sessions.length ? sessions
     : context ? [context.latest] : [];
-  const locked = restoring || busy;
+  const locked = restoring || busy || Boolean(reconciling);
   return <>
     <section className="garage" hidden={Boolean(source)} aria-label="Диалог диагностики">
       <div className="conversation-desk">
@@ -305,7 +462,22 @@ export function Mechanic({ profile, vehicles, selection }: {
           {dialog?.diagnosis && <Verdict diagnosis={dialog.diagnosis}/>}
           {dialog?.messages.filter((message) => message.kind !== "verdict" || !dialog.diagnosis)
             .map((message, index) => <ChatTurn user={message.role === "user"} animate={index >= dialog.messages.length - 2} key={dialog.dialog_id + ":" + index}>
+              {message.role === "user" && message.photo_added_at && message.photo_id &&
+                <ChatPhoto profile={profile} dialogId={dialog.dialog_id} id={message.photo_id}
+                  addedAt={message.photo_added_at} checkedAt={message.photo_audio_checked_at} enabled={photoEnabled}/>}
               <p>{message.text}</p>
+              {canAttach && message.role === "assistant" && message.photo_stage === "confirm_candidate" &&
+                (message.photo_id !== lastPhoto ? <small>Осмотр продолжен по новому фото</small> :
+                  !photoDecision && <div className="chat-photo-actions">
+                    <button type="button" disabled={locked || dialog.pending}
+                      onClick={() => void act("photo", undefined, { kind: "decision", id: lastPhoto!, decision: "confirmed" })}>Подтвердить насос</button>
+                    <button type="button" disabled={locked || dialog.pending}
+                      onClick={() => void act("photo", undefined, { kind: "decision", id: lastPhoto!, decision: "rejected" })}>Другой узел</button>
+                  </div>)}
+              {canAttach && message.photo_id === lastPhoto && message.photo_stage &&
+                ["dark_or_blurry", "too_wide", "context_missing", "other", "no_visible_trace", "rejected"].includes(message.photo_stage) &&
+                <div className="chat-photo-actions"><button type="button" disabled={locked || dialog.pending}
+                  onClick={pickPhoto}>Добавить новое фото</button></div>}
               {(message.evidence ?? []).map((entry) =>
                 <button type="button" className="garage-source" key={entry.source_id}
                   onClick={(event) => openSource(entry, event.currentTarget)}>
@@ -317,22 +489,98 @@ export function Mechanic({ profile, vehicles, selection }: {
                 </button>)}
             </ChatTurn>)}
           {outgoing && <ChatTurn user animate key="outgoing"><p>{outgoing}</p></ChatTurn>}
-          {(restoring || busy || dialog?.pending) && <ChatWait label={restoring ? "Восстанавливаю диалог" : outgoing || dialog?.pending ? "Ищу в руководствах" : "Выполняю запрос"}/>}
+          {(restoring || busy || dialog?.pending || reconciling) && !photoRetry &&
+            <ChatWait label={reconciling ? "Проверяю, сохранилось ли действие" : photoStatus ||
+              (restoring ? "Восстанавливаю диалог" : outgoing || dialog?.pending ? "Ищу в руководствах" : "Выполняю запрос")}/>}
           {error && <p className="garage-error" role="alert">{error}</p>}
           {dialog?.diagnosis?.status === "anomaly" && !unusableDiagnosis(dialog.diagnosis) && !dialog.ticket &&
             <button className="garage-ticket-action" disabled={locked || dialog.pending} onClick={() => void act("ticket")}>Создать заявку</button>}
         </div>
         </div>
         <div className="thread-footer">
-          <form className="thread-composer" onSubmit={ask}>
-            <textarea id="question" ref={composer} rows={2} aria-label="Вопрос механику" maxLength={1500}
-              placeholder="Спросите о двигателе…" value={question} onChange={e => setQuestion(e.target.value)} disabled={restoring}
+          <form className="thread-composer" onSubmit={ask} onPaste={pastePhoto}>
+            {canAttach && <>
+              <input ref={photoInput} type="file" accept="image/jpeg,image/png" aria-label="Файл для фотоосмотра" hidden
+                onChange={event => { selectPhoto(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }}/>
+              <input ref={cameraInput} type="file" accept="image/jpeg,image/png" capture="environment" aria-label="Камера" hidden
+                onChange={event => { selectPhoto(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }}/>
+              <dialog ref={photoPicker} className="chat-photo-modal chat-photo-picker" aria-label="Добавить фото">
+                <div className="chat-photo-picker-heading">
+                  <h2>Добавить фото</h2>
+                  <button type="button" aria-label="Отмена" onClick={() => photoPicker.current?.close()}>
+                    <Icon name="close"/>
+                  </button>
+                </div>
+                <button type="button" className="chat-photo-choice"
+                  onClick={() => { photoPicker.current?.close(); cameraInput.current?.click(); }}>
+                  <Icon name="camera"/>Снять фото
+                </button>
+                <button type="button" className="chat-photo-choice"
+                  onClick={() => { photoPicker.current?.close(); photoInput.current?.click(); }}>
+                  <Icon name="photo"/>Выбрать из галереи
+                </button>
+              </dialog>
+            </>}
+            {attachment && <div className="chat-photo-draft">
+              {previewUrl && <img src={previewUrl} alt="Предпросмотр фото"/>}
+              <strong>Фотоосмотр водяного насоса</strong>
+              {inspection?.confirmed_step && <label>
+                <input type="checkbox" checked={linkNewFrame} disabled={locked || dialog?.pending}
+                  onChange={event => {
+                    setLinkNewFrame(event.target.checked);
+                    setAttachment({ ...attachment, id: crypto.randomUUID() });
+                    setPhotoRetry(undefined);
+                  }}/>
+                Это тот же насос
+              </label>}
+              <button type="button" className="chat-photo-remove" aria-label="Убрать" title="Убрать фото"
+                disabled={locked || dialog?.pending} onClick={() => {
+                  setAttachment(undefined); setLinkNewFrame(false); setPhotoError(""); setPhotoRetry(undefined);
+                  composer.current?.focus();
+                }}><Icon name="close"/></button>
+            </div>}
+            {resultAvailable && !attachment && <label className="chat-photo-result">
+              <input type="checkbox" checked={activeResultMode} disabled={locked || dialog?.pending}
+                onChange={event => { setResultMode(event.target.checked); composer.current?.focus(); }}/>
+              Результат осмотра
+            </label>}
+            <textarea id="question" ref={composer} rows={2}
+              aria-label={attachment ? "Заметка к снимку" : activeResultMode ? "Результат осмотра" : "Вопрос механику"}
+              maxLength={attachment || activeResultMode ? 1000 : 1500}
+              placeholder={attachment ? "Что видно или где сделан снимок…" :
+                activeResultMode ? "Что вы увидели или измерили?" : "Спросите о двигателе…"} value={question}
+              onChange={e => {
+                setQuestion(e.target.value);
+                if (attachment) setAttachment({ ...attachment, id: crypto.randomUUID() });
+                if (attachment || activeResultMode) setPhotoRetry(undefined);
+              }} disabled={restoring || Boolean((attachment || activeResultMode) && locked)}
               onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault(); if (!locked && !dialog?.pending) e.currentTarget.form?.requestSubmit();
               } }}/>
-            <div className="composer-tools"><button type="button" className="diagnose-shortcut" title="Показать результат проверки выбранной записи двигателя"
-              disabled={locked || dialog?.pending || !sessionId} onClick={() => { follow.current = true; void act("diagnose"); }}><Icon name="pulse"/>Проверить звук двигателя</button>
-              <button type="submit" className="chat-send" aria-label="Отправить" disabled={locked || dialog?.pending || !question.trim() || !sessionId}>↑</button></div>
+            <div className="composer-tools">
+              <div className="composer-secondary">
+                {canAttach && <button type="button" className="chat-attach" data-attached={Boolean(attachment)}
+                  aria-label={attachment ? "Заменить фото" : "Добавить фото"}
+                  title={attachment ? "Заменить фото" : "Добавить фото или вставить снимок в поле сообщения"}
+                  disabled={locked || dialog?.pending} onClick={pickPhoto}>
+                  <Icon name="attachment"/>
+                </button>}
+                <button type="button" className="diagnose-shortcut" aria-label="Проверить звук двигателя"
+                  title="Показать результат проверки выбранной записи двигателя"
+                  disabled={locked || dialog?.pending || !sessionId} onClick={() => { follow.current = true; void act("diagnose"); }}>
+                  <Icon name="pulse"/><span>Проверить звук<span className="diagnose-shortcut-detail"> двигателя</span></span>
+                </button>
+              </div>
+              <button type="submit" className="chat-send"
+                title={attachment ? "Отправить на фотоосмотр" : "Отправить"}
+                aria-label={attachment ? "Отправить на фотоосмотр" : "Отправить"}
+                disabled={locked || dialog?.pending || (!attachment && !question.trim()) || !sessionId}>
+                <Icon name="send"/>
+              </button>
+            </div>
+            {photoError && <p className="garage-error" role="alert">{photoError}</p>}
+            {photoRetry && <button type="button" className="chat-photo-add" disabled={locked}
+              onClick={() => void act("photo", undefined, photoRetry, true)}>Повторить фотоход</button>}
           </form>
         </div>
       </section>
