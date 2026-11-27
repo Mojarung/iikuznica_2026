@@ -1,4 +1,5 @@
 from base64 import b64decode
+import asyncio
 from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
@@ -10,6 +11,8 @@ import pypdfium2 as pdfium
 import pytest
 
 from eval.photo import vision_eval
+from app.config import A6_VISION_MODEL, A6_VISION_URL, Settings
+from app.integrations.vision import observe_photo
 from eval.photo.vision_eval import BASELINE, PhotoObservation, a6_endpoint, evaluate, prepare_images
 
 
@@ -68,6 +71,36 @@ def test_a6api_cli_uses_flash_lite_by_default(monkeypatch, tmp_path):
     monkeypatch.setattr(vision_eval, "evaluate", evaluate_fixture)
     vision_eval.main()
     assert json.loads(report.read_text())["model"] == "gemini-3.5-flash-lite"
+
+
+def test_application_sends_photos_to_a6api_only_at_the_configured_gateway(monkeypatch):
+    monkeypatch.setenv("PHOTO_VISION_PROVIDER", "a6api")
+    monkeypatch.setenv("PHOTO_VISION_API_KEY", "fixture-token")
+    monkeypatch.delenv("PHOTO_VISION_MODEL", raising=False)
+    monkeypatch.delenv("PHOTO_VISION_BASE_URL", raising=False)
+    settings = Settings(photo_guidance_v2=True)
+    observation = {"view": "local", "part": "possible_water_pump", "trace": "none", "drain_visibility": "unclear"}
+
+    def respond(request):
+        assert request.url == a6_endpoint(A6_VISION_URL)
+        assert request.headers["Authorization"] == "Bearer fixture-token"
+        body = json.loads(request.content)
+        assert body["model"] == A6_VISION_MODEL
+        assert body["messages"][0]["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,anBlZw=="
+        envelope = {"choices": [{"finish_reason": "stop", "message": {
+            "content": "```json\n" + json.dumps(observation) + "\n```",
+        }}]}
+        return httpx.Response(200, json=envelope)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            result = await observe_photo(client, settings, b"jpeg")
+            assert result.model_dump() == observation
+            unsafe = Settings(photo_vision_base_url="https://example.invalid/v1")
+            with pytest.raises(ValueError, match="issuing A6API gateway"):
+                await observe_photo(client, unsafe, b"jpeg")
+
+    asyncio.run(run())
 
 
 

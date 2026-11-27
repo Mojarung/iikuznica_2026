@@ -17,6 +17,9 @@ from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 from pydantic import BaseModel, ConfigDict
 
+from app.config import A6_VISION_MODEL as DEFAULT_A6_MODEL
+from app.integrations.vision import a6_answer_content, a6_endpoint, a6_request_body
+
 
 class PhotoObservation(BaseModel):
     """Frozen baseline schema from the local photo prototype."""
@@ -101,7 +104,6 @@ VARIANTS = {"baseline": (BASELINE, PhotoObservation), "surface": (SURFACE, Surfa
             "suitability_joint": (JOINT_FRAME_PROMPT, JointFrameObservation)}
 FRAME_SIZE = (888, 1149)
 MANIFEST = Path(__file__).with_name("vision_cases.json")
-DEFAULT_A6_MODEL = "gemini-3.5-flash-lite"
 
 
 def control_image(image, control):
@@ -166,15 +168,6 @@ def prepare_images(manifest, pdf_dir):
             yield case, entry["url"], jpeg
 
 
-def a6_endpoint(base_url):
-    url = httpx.URL(base_url)
-    if (url.scheme != "https" or url.host not in {"api.a6api.com", "api.a6api.vip"}
-            or url.port not in {None, 443} or url.userinfo or url.query or url.fragment
-            or url.path.rstrip("/") != "/v1"):
-        raise ValueError("Set A6API_BASE_URL to the HTTPS /v1 URL of the issuing gateway.")
-    return url.copy_with(path="/v1/chat/completions")
-
-
 def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
     prompt, schema_type = VARIANTS[variant]
     schema = schema_type.model_json_schema()
@@ -205,15 +198,7 @@ def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
             response = client.post(
                 base_url,
                 headers={"Authorization": f"Bearer {a6_api_key}"},
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": user["content"]},
-                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + user["images"][0]}},
-                    ]}],
-                    "stream": False,
-                    **result["options"],
-                },
+                json=a6_request_body(model, user["content"], user["images"][0], result["options"]["max_tokens"]),
                 follow_redirects=False,
             )
             result["http_status"] = response.status_code
@@ -222,6 +207,7 @@ def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
         body = response.json()
         if a6_api_key is None:
             result["response"] = body["message"]["content"]
+            content = result["response"]
         else:
             result["request_id"] = result["request_id"] or body.get("id")
             upstream_model = body["model"]
@@ -232,13 +218,8 @@ def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
             choice = body["choices"][0]
             result["response"] = choice["message"]["content"]
             result["finish_reason"] = choice["finish_reason"]
-            if choice["finish_reason"] != "stop":
-                raise ValueError("Expected a complete provider response.")
-        content = result["response"]
-        if a6_api_key is not None and isinstance(content, str):
-            content = content.strip()
-            if content.startswith("```json\n") and content.endswith("\n```"):
-                content = content.removeprefix("```json\n").removesuffix("\n```")
+            content, fenced = a6_answer_content(choice)
+            if fenced:
                 result["json_fenced"] = True
         result["observation"] = schema_type.model_validate_json(content).model_dump()
     except (httpx.HTTPError, IndexError, KeyError, TypeError, ValueError) as exc:

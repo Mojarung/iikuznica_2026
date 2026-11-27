@@ -231,7 +231,7 @@ async def upload_photo(dialog_id: UUID, request: Request, user: Profile = Depend
                 network = asyncio.create_task(observe_photo(state.vision_http, state.settings, jpeg))
                 try:
                     observation = await network
-                except (TimeoutError, httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
+                except (TimeoutError, httpx.HTTPError, TypeError, ValueError, KeyError, IndexError) as exc:
                     if not state.settings.photo_guidance_v2:
                         raise HTTPException(503, RETRY) from exc
                     vision_failed = True

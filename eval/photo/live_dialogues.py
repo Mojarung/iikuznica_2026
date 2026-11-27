@@ -17,52 +17,42 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from app.config import Settings
+from app.config import A6_VISION_MODEL, Settings
 from app.db import bootstrap
 from app.main import create_app
 from eval.photo.manual_acceptance import OTHER_VEHICLE, VEHICLE
-from eval.photo.vision_eval import DEFAULT_A6_MODEL, a6_endpoint
 
 
-class LiveVision(httpx.AsyncBaseTransport):
-    """Translate the app's Ollama request to the live A6API endpoint."""
+class LiveVision(httpx.AsyncHTTPTransport):
+    """Record exchanges with the real provider, optionally forcing a test deadline."""
 
-    def __init__(self, client, log, endpoint, api_key):
-        self.client, self.log, self.endpoint, self.api_key = client, log, endpoint, api_key
+    def __init__(self, log):
+        super().__init__(trust_env=False)
+        self.log = log
+        self.timeout_next = False
 
     async def handle_async_request(self, request):
         body = json.loads(await request.aread())
-        message = body["messages"][-1]
-        encoded = message["images"][0]
-        row = {"kind": "vision", "image_sha256": sha256(b64decode(encoded)).hexdigest()}
+        attachment = body["messages"][0]["content"][1]["image_url"]["url"]
+        row = {"kind": "vision", "image_sha256": sha256(b64decode(attachment.split(",", 1)[1])).hexdigest()}
         started = perf_counter()
         try:
-            response = await self.client.post(
-                self.endpoint, headers={"Authorization": f"Bearer {self.api_key}"},
-                json={
-                    "model": body["model"],
-                    "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": message["content"]},
-                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}},
-                    ]}],
-                    "stream": False, "temperature": 0, "max_tokens": body["options"]["num_predict"],
-                    "response_format": {"type": "json_object"},
-                },
-                follow_redirects=False,
-            )
+            timeout = 0.01 if self.timeout_next else None
+            self.timeout_next = False
+            async with asyncio.timeout(timeout):
+                response = await super().handle_async_request(request)
+                await response.aread()
             row.update(status=response.status_code, request_id=response.headers.get("x-request-id"))
-            response.raise_for_status()
-            reply = response.json()
-            choice = reply["choices"][0]
-            content = choice["message"]["content"].strip()
-            row.update(model=reply["model"], usage=reply.get("usage"), response=content,
-                       finish_reason=choice["finish_reason"])
-            if choice["finish_reason"] != "stop":
-                raise ValueError("Incomplete vision response")
-            if content.startswith("```json\n") and content.endswith("\n```"):
-                content = content.removeprefix("```json\n").removesuffix("\n```")
-            return httpx.Response(200, json={"message": {"content": content}})
-        except (httpx.HTTPError, ValueError, KeyError, TimeoutError, asyncio.CancelledError) as error:
+            if response.is_success:
+                try:
+                    reply = response.json()
+                    choice = reply["choices"][0]
+                    row.update(model=reply["model"], usage=reply.get("usage"), response=choice["message"]["content"],
+                               finish_reason=choice["finish_reason"])
+                except (ValueError, KeyError, IndexError, TypeError):
+                    row["error"] = "InvalidEnvelope"
+            return response
+        except (httpx.HTTPError, TimeoutError, asyncio.CancelledError) as error:
             row["error"] = type(error).__name__
             raise
         finally:
@@ -122,8 +112,8 @@ class Dialogue:
             check(not evidence_pages(response), "Photo alone opened a manual page")
         return photo_id
 
-    async def confirm(self, status=200, *, photo_id=None):
-        result = await self.call("POST", f"{self.path}/photos/{photo_id or self.photo_id}/confirmation",
+    async def confirm(self, status=200):
+        result = await self.call("POST", f"{self.path}/photos/{self.photo_id}/confirmation",
                                  body={"version": self.state["version"], "decision": "confirmed"}, status=status)
         if status == 200:
             self.state = result
@@ -276,44 +266,34 @@ CONTROLS = {
 
 
 async def run(args, pool, log):
-    settings = Settings(photo_chat_enabled=True, photo_vision_model=DEFAULT_A6_MODEL, photo_guidance_v2=args.guided,
-                        reader_base_url=args.ollama, dialog_context_model=args.text_model)
-    endpoint = a6_endpoint(os.environ["A6API_BASE_URL"])
-    api_key = os.environ["A6API_API_KEY"]
-
-    async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(65, connect=5)) as provider:
-        class ExperimentVision(LiveVision):
-            timeout_next = False
-
-            async def handle_async_request(self, request):
-                if self.timeout_next:
-                    self.timeout_next = False
-                    async with asyncio.timeout(0.01):
-                        return await super().handle_async_request(request)
-                return await super().handle_async_request(request)
-
-        transport = ExperimentVision(provider, log, endpoint, api_key)
-        async with httpx.AsyncClient(transport=transport, trust_env=False) as vision:
-            app = create_app(settings, pool=pool, vision_http=vision)
-            app.state.live_options = transport
-            if args.serve:
-                await uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.serve)).serve()
-                return
-            async with app.router.lifespan_context(app):
-                asgi = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-                async with httpx.AsyncClient(transport=asgi, base_url="http://test/api") as client:
-                    client.app = app
-                    scenarios = CONTROLS if args.controls else SCENARIOS
-                    for scenario in args.scenario or scenarios:
-                        log({"kind": "scenario_start", "scenario": scenario})
-                        dialogue = Dialogue(client, log, args.assets)
-                        try:
-                            await dialogue.start()
-                            await (SCENARIOS | CONTROLS)[scenario](dialogue)
-                        except (AssertionError, httpx.HTTPError, KeyError, ValueError) as error:
-                            log({"kind": "scenario_result", "scenario": scenario, "passed": False, "error": str(error)})
-                        else:
-                            log({"kind": "scenario_result", "scenario": scenario, "passed": True})
+    settings = Settings(
+        photo_chat_enabled=True, photo_guidance_v2=args.guided,
+        photo_vision_provider="a6api", photo_vision_model=A6_VISION_MODEL,
+        photo_vision_base_url=os.environ["A6API_BASE_URL"], photo_vision_api_key=os.environ["A6API_API_KEY"],
+        reader_base_url=args.ollama, dialog_context_model=args.text_model,
+    )
+    transport = LiveVision(log)
+    async with httpx.AsyncClient(transport=transport, trust_env=False) as vision:
+        app = create_app(settings, pool=pool, vision_http=vision)
+        app.state.live_options = transport
+        if args.serve:
+            await uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.serve)).serve()
+            return
+        async with app.router.lifespan_context(app):
+            asgi = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=asgi, base_url="http://test/api") as client:
+                client.app = app
+                scenarios = CONTROLS if args.controls else SCENARIOS
+                for scenario in args.scenario or scenarios:
+                    log({"kind": "scenario_start", "scenario": scenario})
+                    dialogue = Dialogue(client, log, args.assets)
+                    try:
+                        await dialogue.start()
+                        await (SCENARIOS | CONTROLS)[scenario](dialogue)
+                    except (AssertionError, httpx.HTTPError, KeyError, ValueError) as error:
+                        log({"kind": "scenario_result", "scenario": scenario, "passed": False, "error": str(error)})
+                    else:
+                        log({"kind": "scenario_result", "scenario": scenario, "passed": True})
 
 
 def main():
