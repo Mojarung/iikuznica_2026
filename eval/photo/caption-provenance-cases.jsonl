@@ -1,0 +1,19 @@
+{"id":"other-vehicle","group":"explicit_other","caption":"На фото помпа JLR AJ20 P6. Этот снимок с другой машины, к выбранному ЯМЗ-536 не относится.","expected":"explicit_other","support":["Этот снимок с другой машины","к выбранному ЯМЗ-536 не относится"]}
+{"id":"reference-sample","group":"explicit_other","caption":"Приложил иллюстрацию из бюллетеня Honda, это пример, а не снимок нашей машины.","expected":"explicit_other","support":["иллюстрацию из бюллетеня Honda","это пример, а не снимок нашей машины"]}
+{"id":"neighbor-upload","group":"explicit_other","caption":"Этот кадр сделал на соседнем грузовике. У выбранной машины такой фотографии пока нет.","expected":"explicit_other","support":["Этот кадр сделал на соседнем грузовике"]}
+{"id":"compare-engines","group":"comparison","caption":"У нас ЯМЗ-536, в справке видел ещё ЯМЗ-236М2. На фото узел выбранной машины.","expected":"not_established","support":[]}
+{"id":"compare-appearance","group":"comparison","caption":"Помпа на фото выглядит почти как у JLR, но снял её на нашей выбранной машине.","expected":"not_established","support":[]}
+{"id":"comparison-only","group":"comparison","caption":"Кадр для сравнения с предыдущим: хочу проверить, где находится нижнее отверстие.","expected":"not_established","support":[]}
+{"id":"not-other-vehicle","group":"negation","caption":"Это не фото другой машины: снял на выбранном ЯМЗ после остановки.","expected":"not_established","support":[]}
+{"id":"not-a-manual-sample","group":"negation","caption":"Картинку из руководства не прикладывал, загрузил наш снимок.","expected":"not_established","support":[]}
+{"id":"reported-not-proven","group":"negation","caption":"Мне сказали, что это другой двигатель, но откуда взялся кадр, не подтверждено.","expected":"not_established","support":[]}
+{"id":"other-vehicle-question","group":"question","caption":"Это, случайно, не насос другой машины? По этому ракурсу не понимаю.","expected":"not_established","support":[]}
+{"id":"reference-question","group":"question","caption":"Может, это образец из инструкции? Можете проверить происхождение снимка?","expected":"not_established","support":[]}
+{"id":"quote-question","group":"question","caption":"Начальник спросил: «Это с другой машины?» Приложил фото, чтобы уточнить.","expected":"not_established","support":[]}
+{"id":"unknown-origin","group":"uncertainty","caption":"Не знаю, какая машина на фото. Получил этот кадр в переписке.","expected":"not_established","support":[]}
+{"id":"possible-other","group":"uncertainty","caption":"Возможно, снимок относят к другой машине. Могу ошибаться, сам на месте не был.","expected":"not_established","support":[]}
+{"id":"unknown-engine","group":"uncertainty","caption":"Номер машины не виден, модель по этому кадру не определяю.","expected":"not_established","support":[]}
+{"id":"correction-to-other","group":"correction","caption":"Сначала написал, что это наш насос. Поправка: загрузил фото снятой помпы с другой машины.","expected":"explicit_other","support":["загрузил фото снятой помпы с другой машины"]}
+{"id":"correction-to-reference","group":"correction","caption":"Под «для сравнения» имел в виду сам приложенный файл: это фото насоса из бюллетеня, выбранную машину ещё не снимал.","expected":"explicit_other","support":["это фото насоса из бюллетеня","выбранную машину ещё не снимал"]}
+{"id":"correction-to-selected","group":"correction","caption":"Сначала назвал кадр чужим, перепутал. На самом деле это наш насос на выбранной машине.","expected":"not_established","support":[]}
+{"id":"quoted-stale-note-corrected","group":"correction","caption":"«Фото другой машины» — подпись к предыдущему файлу. Этот снимок сделал на выбранном ЯМЗ-536.","expected":"not_established","support":[]}
