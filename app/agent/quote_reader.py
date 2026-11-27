@@ -5,6 +5,7 @@ from difflib import SequenceMatcher
 from typing import Literal
 from time import perf_counter
 
+import httpx
 from pydantic import BaseModel, Field
 
 from app.agent.dialog_context import NUMBER_WORDS
