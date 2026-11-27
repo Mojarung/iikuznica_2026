@@ -98,9 +98,16 @@ def test_photo_commit_confirmation_and_owner(pg):
                 body = photo_body(1)
                 photo = await client.post(url + "/photo-messages", **body)
                 assert photo.status_code == 200
-                assert photo.json()["messages"][-1]["photo_stage"] == "confirm_candidate"
-                assert photo.json()["messages"][-1]["evidence"] == []
-                assert photo.json()["diagnosis"] is None
+                state = photo.json()
+                first_reply = state["messages"][-1]
+                assert first_reply["photo_stage"] == "confirm_candidate"
+                assert first_reply["text"].startswith("На фото может быть водяной насос.")
+                assert "Если сомневаетесь, добавьте новый ракурс" in first_reply["text"]
+                assert "корпус насоса и место его установки" in first_reply["text"]
+                assert first_reply["evidence"] == []
+                assert state["photo_inspection"]["confirmed_step"] is None
+                assert not state["photo_inspection"]["result_available"]
+                assert state["diagnosis"] is None
                 assert (await client.post(url + "/photo-messages", **body)).json() == photo.json()
                 image_url = url + "/photos/" + body["data"]["photo_id"]
                 image = await client.get(image_url)
