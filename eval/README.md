@@ -2,6 +2,8 @@
 
 `dialog_working.jsonl` содержит 50 ситуаций с четырьмя начальными формулировками. В полном прогоне 200 диалогов и 608 реплик. Это рабочая выборка для экспериментов. В `dialog_acceptance.jsonl` находятся 20 сценариев первого независимого прогона. Если исправление опирается на результаты этого набора, переносим его в регрессию и готовим новый независимый набор.
 
+`dialog_acceptance_round2.jsonl` содержит ещё 20 диалогов и 60 реплик. В них есть сравнение с допуском, повторный запрос источника, разговорный вход, неподходящая запись, разные записи одной машины и вопрос о фактическом ремонте. Нормы сверены с уже известными страницами, а пары ТС и проверок с демоданными. Для регрессии сохраняем обе версии набора.
+
 ```sh
 uv run --locked python -m eval.dialog_sweep eval/dialog_working.jsonl prepared/dialog-eval/run.jsonl
 uv run --locked python -m eval.summarize_dialogs eval/dialog_working.jsonl prepared/dialog-eval/run.jsonl --review prepared/dialog-eval/review.json
