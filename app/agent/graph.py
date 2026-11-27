@@ -191,38 +191,32 @@ class Agent:
             context_deadline = perf_counter() + 10
             decision = decide(self.http, base, model, question, topics)
             remaining = context_deadline - perf_counter()
-            topic = None
+            fallback = None
             if decision.mode == "standalone" and remaining >= 1:
-                topic = previous_reference(self.http, base, model, question, topics, timeout=min(4, remaining))
+                fallback = previous_reference(self.http, base, model, question, topics, timeout=min(4, remaining))
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             log.info("dialog_context_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
             return None
         finally:
             self.model_slots.release()
         log.info("dialog_context trace_id=%s mode=%s", state.get("trace_id"), decision.mode)
-        if topic:
-            manuals = requested_manuals(question)
-            previous_question = topic.question if manuals is None else topical_question(topic.question)
-            evidence = topic.evidence if manuals is None else [
-                item for item in topic.evidence if item.get("manual_id") in manuals
-            ]
-            query = previous_question + "\n" + question
-            log.info("dialog_reference_recovered trace_id=%s", state.get("trace_id"))
-            return {"tool": "search_manuals", "search_question": query, "context_question": query,
-                    "context_evidence": evidence}
-        if decision.mode == "clarify" and len(topics) >= 2:
+        mode, anchor = decision.mode, decision.anchor
+        if fallback and fallback.action in {"use_previous", "open_previous_source"}:
+            mode = "source" if fallback.action == "open_previous_source" else "follow_up"
+            anchor = fallback.topic_id
+        if mode == "clarify" and len(topics) >= 2:
             return {"tool": "refuse", "reply": {
                 "kind": "evidence", "evidence": [],
                 "text": f"Уточните, к какой теме относится вопрос: «{topics[0].question}» или «{topics[1].question}»?",
             }}
-        if decision.mode not in {"follow_up", "source"} or not 1 <= (decision.anchor or 0) <= len(topics):
+        if mode not in {"follow_up", "source"} or not 1 <= (anchor or 0) <= len(topics):
             return None
-        topic = topics[decision.anchor - 1]
+        topic = topics[anchor - 1]
         manuals = requested_manuals(question)
         evidence = topic.evidence if manuals is None else [
             item for item in topic.evidence if item.get("manual_id") in manuals
         ]
-        if decision.mode == "source":
+        if mode == "source":
             if not evidence:
                 return None
             return {"tool": "refuse", "context_question": topic.question, "reply": {
@@ -230,6 +224,12 @@ class Agent:
                 "text": "В предыдущем ответе по этой теме были эти страницы.",
                 "subject": topic.subject,
             }}
+        if fallback:
+            previous_question = topic.question if manuals is None else topical_question(topic.question)
+            query = previous_question + "\n" + question
+            log.info("dialog_reference_recovered trace_id=%s", state.get("trace_id"))
+            return {"tool": "search_manuals", "search_question": query, "context_question": query,
+                    "context_evidence": evidence}
         query = (decision.query or "").strip()
         if (not query or literals(query) != literals(question)
                 or mentioned_engines(query) - {state["engine"]}

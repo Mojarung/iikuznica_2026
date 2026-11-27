@@ -133,11 +133,8 @@ def previous_reference(http, base_url, model, question, topics, *, timeout):
         ],
         "last_turn": question,
     }, ensure_ascii=False)
-    decision = structured_turn(http, base_url, model, ReferenceChoice, REFERENCE_PROMPT, data,
-                               num_predict=80, timeout=timeout)
-    if decision.action == "use_previous" and 1 <= (decision.topic_id or 0) <= len(topics):
-        return topics[decision.topic_id - 1]
-    return None
+    return structured_turn(http, base_url, model, ReferenceChoice, REFERENCE_PROMPT, data,
+                           num_predict=80, timeout=timeout)
 
 
 def conversation_action(http, base_url, model, question):
