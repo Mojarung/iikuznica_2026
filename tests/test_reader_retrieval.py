@@ -102,6 +102,18 @@ def test_search_terms_match_workshop_abbreviations_to_formal_shaft_names():
     assert lexical_terms("коленвала") == lexical_terms("коленчатого вала")
 
 
+def test_search_can_keep_technical_abbreviations_and_append_one_definition_per_concept():
+    from app.knowledge.retrieve import expand_manual_abbreviations
+
+    question = "ОЖ, EGR/РОГ и ТНВД: что указано для ЯМЗ-536?"
+    assert expand_manual_abbreviations(question).splitlines() == [
+        question,
+        "охлаждающая жидкость; рециркуляция отработавших газов; топливный насос высокого давления",
+    ]
+    unchanged = "Ожидание настройки Системы-123, датчик ТКР123."
+    assert expand_manual_abbreviations(unchanged) == unchanged
+
+
 def test_requested_manual_type_and_table_row_beat_repeated_topic_in_another_document():
     from app.knowledge.retrieve import rank, requested_manuals
 
