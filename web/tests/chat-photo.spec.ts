@@ -250,6 +250,59 @@ test.describe("Фотоосмотр через браузер и реальны�
     await expect(finding).toHaveValue("dry_trace");
   });
 
+  test("поправка показывает актуальное наблюдение и его кадр после переоткрытия", async ({ page }, info) => {
+    test.skip(live || manual, "Controlled branch checks use the HTTP fixture");
+    await startChat(page);
+    const log = page.getByRole("log");
+
+    async function upload(caption: string, linked = false) {
+      await page.getByLabel("Файл для фотоосмотра").setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
+      if (linked) await page.getByRole("checkbox", { name: "Это тот же насос" }).check();
+      await page.getByRole("textbox", { name: "Заметка к снимку" }).fill(caption);
+      await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
+      await expect(log.getByText(caption, { exact: true })).toBeVisible();
+    }
+
+    async function record(finding: string, note: string) {
+      await page.getByRole("checkbox", { name: "Результат осмотра" }).check();
+      await page.getByLabel("Что подтверждено").selectOption(finding);
+      await page.getByRole("textbox", { name: "Результат осмотра" }).fill(note);
+      await page.getByRole("button", { name: "Отправить", exact: true }).click();
+      await expect(log.getByText(note, { exact: true })).toBeVisible();
+      return log.locator("article").filter({ hasText: note });
+    }
+
+    await upload("Первый ракурс.");
+    await page.getByRole("button", { name: "Подтвердить насос" }).click();
+    const original = await record("visible_moisture", "Сначала увидел влагу рядом с корпусом.");
+    await expect(original.getByText("Текущее наблюдение · кадр №1")).toBeVisible();
+
+    await upload("Связанный ракурс.", true);
+    const correction = await record("dry_trace", "Перепроверил, след сухой.");
+    await expect(original.getByText("Предыдущее наблюдение · кадр №1")).toBeVisible();
+    await expect(correction.getByText("Текущее наблюдение · кадр №2")).toBeVisible();
+
+    const latest = await record("unclear", "На втором ракурсе источник не различим.");
+    await page.reload();
+    await expect(log.getByText(/Кадр №1 · Фото добавлено/)).toBeVisible();
+    await expect(log.getByText(/Кадр №2 · Фото добавлено/)).toBeVisible();
+    await expect(original.getByText("Предыдущее наблюдение · кадр №1")).toBeVisible();
+    await expect(correction.getByText("Предыдущее наблюдение · кадр №2")).toBeVisible();
+    await expect(latest.getByText("Текущее наблюдение · кадр №2")).toBeVisible();
+    await expect(latest.getByText("Не удалось определить")).toBeVisible();
+    await latest.screenshot({ path: info.outputPath("photo-current-observation.png") });
+    await openSource(page, 162);
+    await expect(page.getByRole("img", { name: /страница 162/i })).toBeVisible();
+    await page.getByRole("button", { name: /Вернуться к диалогу/i }).click();
+
+    await upload("Фото отдельного осмотра.");
+    await page.getByRole("button", { name: "Подтвердить насос" }).click();
+    const newObservation = await record("unclear", "Результат отдельного осмотра.");
+    await expect(newObservation.getByText("Текущее наблюдение · кадр №3")).toBeVisible();
+    await expect(latest.getByText("Наблюдение · кадр №2", { exact: true })).toBeVisible();
+    await expect(original.getByText("Предыдущее наблюдение · кадр №1")).toBeVisible();
+  });
+
   test("вставляет скриншот в черновик и открывает выбор файла со скрепки", async ({ page, context }) => {
     test.skip(live || manual, "The photo upload branch uses the HTTP fixture");
     await startChat(page);

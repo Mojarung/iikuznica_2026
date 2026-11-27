@@ -111,8 +111,26 @@ export function Mechanic({ profile, vehicles, selection }: {
   const previousSelection = useRef<number | undefined>(undefined);
   const context = vehicles.find((vehicle) => vehicle.vehicle_id === vehicleId);
   const canAttach = photoEnabled && context?.engine_model === "ЯМЗ-536" && Boolean(sessionId);
-  const lastPhoto = dialog?.messages.filter(message => message.photo_added_at).at(-1)?.photo_id;
+  const photoIds = dialog?.messages.flatMap(message =>
+    message.photo_added_at && message.photo_id ? [message.photo_id] : []) ?? [];
+  const lastPhoto = photoIds.at(-1);
+  const photoNumbers = new Map(photoIds.map((id, index) => [id, index + 1]));
   const inspection = dialog?.photo_inspection;
+  const activeInspectionId = inspection?.result_available ? inspection.confirmed_step?.photo_id : undefined;
+  const seenInspectionResults = new Set<string>();
+  const photoResultLabels = new Map<string, string>();
+  for (const message of (dialog?.messages ?? []).slice().reverse()) {
+    if (!message.photo_result_id) continue;
+    const inspectionId = message.inspection_photo_id ?? message.photo_id;
+    let label = "Наблюдение";
+    if (inspectionId) {
+      if (seenInspectionResults.has(inspectionId)) label = "Предыдущее наблюдение";
+      else if (inspectionId === activeInspectionId) label = "Текущее наблюдение";
+      seenInspectionResults.add(inspectionId);
+    }
+    const frameNumber = message.photo_id ? photoNumbers.get(message.photo_id) : undefined;
+    photoResultLabels.set(message.photo_result_id, frameNumber === undefined ? label : `${label} · кадр №${frameNumber}`);
+  }
   const resultAvailable = canAttach && Boolean(inspection?.result_available);
   const activeResultMode = resultMode && resultAvailable && !attachment;
   const photoDecision = dialog?.messages.filter(
@@ -470,8 +488,12 @@ export function Mechanic({ profile, vehicles, selection }: {
             .map((message, index) => <ChatTurn user={message.role === "user"} animate={index >= dialog.messages.length - 2} key={dialog.dialog_id + ":" + index}>
               {message.role === "user" && message.photo_added_at && message.photo_id &&
                 <ChatPhoto profile={profile} dialogId={dialog.dialog_id} id={message.photo_id}
-                  addedAt={message.photo_added_at} checkedAt={message.photo_audio_checked_at} enabled={photoEnabled}/>}
-              {message.photo_finding && message.photo_finding !== "unclear" &&
+                  addedAt={message.photo_added_at} checkedAt={message.photo_audio_checked_at}
+                  number={photoNumbers.get(message.photo_id)} enabled={photoEnabled}/>}
+              {message.photo_result_id ? <small>
+                <span>{photoResultLabels.get(message.photo_result_id)}</span>
+                {message.photo_finding && <><br/>{inspectionFindings[message.photo_finding]}</>}
+              </small> : message.photo_finding && message.photo_finding !== "unclear" &&
                 <small>{inspectionFindings[message.photo_finding]}</small>}
               <p>{message.text}</p>
               {canAttach && message.role === "assistant" && message.photo_stage === "confirm_candidate" &&
