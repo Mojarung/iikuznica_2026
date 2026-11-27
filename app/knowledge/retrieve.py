@@ -350,17 +350,28 @@ class Knowledge:
             return FAULT_CODES.sub(lambda m: f"{m[0]} {names.get(m[0].upper(), '')}", question)
         return question
 
-    def search(self, fleet_id, engine, question, *, mode="hybrid", limit=5):
+    def search(self, fleet_id, engine, question, *, mode="hybrid", limit=5, manual_ids=None):
         if not question.strip() or engine not in {e for manual in MANUALS.values() for e in manual.engines}:
             return []
         question = self._expand(question.strip())
+        manuals = requested_manuals(question)
+        if manual_ids is not None:
+            scope = set(manual_ids)
+            manuals = scope if manuals is None else scope & manuals
+            if not manuals:
+                return []
         if self.local:
-            return rank(self._local_corpus(), engine, question, limit)
+            corpus = self._local_corpus()
+            if manual_ids is not None:
+                corpus = [hit for hit in corpus if hit["manual_id"] in manuals]
+            return rank(corpus, engine, question, limit)
         version = self._version(fleet_id, engine)
         if version is None:
             return []
         key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-6-identifiers",
                        mode, limit, " ".join(question.casefold().split()))
+        if manual_ids is not None:
+            key_context += (sorted(manuals),)
         key = "manual-search:" + hashlib.sha256(json.dumps(key_context, ensure_ascii=False).encode()).hexdigest()
         try:
             cached = self.cache.get(key)
@@ -375,7 +386,6 @@ class Knowledge:
             return []
         sparse_query = sparse(topic, query=True)
         engine_filter = scope_filter(engine)
-        manuals = requested_manuals(question)
         if manuals is not None:
             engine_filter.must.append(models.FieldCondition(key="manual_id", match=models.MatchAny(any=sorted(manuals))))
         count = max(limit * 5, 20)
