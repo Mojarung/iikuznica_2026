@@ -30,7 +30,7 @@ from app.knowledge.extract_norm import (
     extract_spring_dimensions_reply, extract_starter_specs_reply, positioned_parts_request,
 )
 from app.knowledge.procedure import procedure_reply
-from app.knowledge.retrieve import descriptive_table_answer, lexical_terms, requested_manuals, topical_question
+from app.knowledge.retrieve import descriptive_table_answer, requested_manuals, topical_question
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
 TICKET_REQUEST = re.compile(
@@ -236,9 +236,10 @@ class Agent:
                 or requested_manuals(query) != manuals):
             log.info("dialog_context_rewrite_rejected trace_id=%s", state.get("trace_id"))
             query = question
-        added_terms = set(lexical_terms(query)) - set(lexical_terms(question))
+        # The selected topic can still support a follow-up that mentions a new
+        # value or property. Its citation is a reader candidate, not a conclusion.
         return {"tool": "search_manuals", "search_question": query, "context_question": query,
-                "context_evidence": [] if added_terms else evidence}
+                "context_evidence": evidence}
 
     def choose_with_model(self, state: Turn, requested: str) -> dict:
         if not self.model_slots.acquire(blocking=False):

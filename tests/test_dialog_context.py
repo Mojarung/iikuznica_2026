@@ -131,12 +131,8 @@ def test_follow_up_keeps_user_numeric_values_and_engine(query, accepted):
     result = agent.route_with_context({
         "engine": "ЯМЗ-536", "question": question, "dialog_messages": HISTORY,
     })
-    if accepted:
-        assert result["search_question"] == query
-        assert result["context_evidence"] == []
-    else:
-        assert result["search_question"] == question
-        assert result["context_evidence"] == [SOURCE]
+    assert result["search_question"] == (query if accepted else question)
+    assert result["context_evidence"] == [SOURCE]
 
 
 def test_prior_page_compensates_for_a_follow_up_without_new_search_terms():
