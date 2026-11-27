@@ -1,6 +1,7 @@
 import asyncio
 from io import BytesIO
 from pathlib import Path
+import json
 from threading import Event
 from uuid import uuid4
 
@@ -8,7 +9,7 @@ import httpx
 from PIL import Image
 import pytest
 
-from app.agent.photo_inspection import MANUAL_DIGEST
+from app.agent.photo_inspection import COOLANT_QUERY, MANUAL_DIGEST
 from app.config import Settings
 from app.db import migrate
 from app.fleet.seed import read_fleet, seed_fleet
@@ -47,8 +48,15 @@ def visible_pump(_):
 
 
 class Manual:
-    def search(self, fleet, engine, *_args, **_kwargs):
+    def search(self, fleet, engine, query, **_kwargs):
         assert (fleet, engine) == ("demo", "ЯМЗ-536")
+        if query == COOLANT_QUERY:
+            return [{
+                "source_id": "pump-223", "manual_id": "yamz-536-re", "manual": "536.3902150 РЭ",
+                "verified": True, "pdf_page": 223, "source_sha256": MANUAL_DIGEST,
+                "engine_scope": [engine],
+                "text": "21.1 Подтекает ОЖ из дренажного отверстия водяного насоса\nЗаменить водяной насос",
+            }]
         return [{
             "source_id": "pump-162", "manual_id": "yamz-536-re", "manual": "536.3902150 РЭ",
             "verified": True, "pdf_page": 162, "source_sha256": MANUAL_DIGEST,
@@ -270,4 +278,132 @@ def test_photo_confirmation_without_verified_source_cannot_open_inspection_step(
                 assert not reply.json()["photo_inspection"]["result_available"]
                 result = {"version": 3, "result_id": str(uuid4()), "text": "Две капли за 3 минуты."}
                 assert (await client.post(image_url + "/results", json=result)).status_code == 409
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("finding", "note", "page", "response_fragment", "frame_fragment"), [
+    ("unclear", "Место течи скрыто.", 162, "крупный кадр", "определить место выхода и тип жидкости"),
+    ("visible_moisture", "Рядом с корпусом блестит, только не вижу откуда.", 162,
+     "появляется ли свежая влага", "определить место выхода и тип жидкости"),
+    ("dry_trace", "Пятнышко высохло.", 162, "появляются ли свежие капли", "Видели ли вы свежие капли"),
+    ("coolant_from_drain", "Видел, как ОЖ выходит из нижнего отверстия.", 223,
+     "руководство указывает замену", "с вашим результатом проверки для ответственного механика"),
+    ("coolant_from_drain", "ОЖ выходит из нижнего отверстия.", None,
+     "не удалось подтвердить страницу", "с вашим результатом проверки для ответственного механика"),
+])
+def test_inspection_transitions(pg, tmp_path, finding, note, page, response_fragment, frame_fragment):
+    seed(pg)
+
+    class SourceCatalogue(Manual):
+        def search(self, fleet, engine, query, **kwargs):
+            items = super().search(fleet, engine, query, **kwargs)
+            if page is None and query == COOLANT_QUERY:
+                return [item | {"source_sha256": "other revision"} for item in items]
+            return items
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(visible_pump)) as model:
+            app = create_app(Settings(photo_chat_enabled=True), pool=pg, knowledge=SourceCatalogue(), vision_http=model)
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+            ) as client:
+                url = await create_dialog(client)
+                first_frame = photo_body(1)
+                first_id = first_frame["data"]["photo_id"]
+                assert (await client.post(url + "/photo-messages", **first_frame)).status_code == 200
+                photo_url = url + "/photos/" + first_id
+                confirmation = await client.post(photo_url + "/confirmation", json={"version": 2, "decision": "confirmed"})
+                assert confirmation.status_code == 200
+                result_body = {"version": 3, "result_id": str(uuid4()), "text": note, "finding": finding}
+                reply = await client.post(photo_url + "/results", json=result_body)
+                assert reply.status_code == 200
+                state = reply.json()
+                assert state["messages"][-2]["text"] == note
+                assert state["messages"][-2]["photo_finding"] == finding
+                assert [entry["pdf_page"] for entry in state["messages"][-1]["evidence"]] == ([page] if page else [])
+                assert response_fragment in state["messages"][-1]["text"]
+                assert state["ticket"] is None
+                assert state["diagnosis"] is None
+                changed_finding = "dry_trace" if finding != "dry_trace" else "unclear"
+                replay = await client.post(photo_url + "/results", json=result_body | {"finding": changed_finding})
+                assert replay.status_code == 409
+
+                second_frame = photo_body(4)
+                second_frame["data"]["inspection_photo_id"] = first_id
+                next_read = await client.post(url + "/photo-messages", **second_frame)
+                assert next_read.status_code == 200
+                reopened = (await client.get(url)).json()
+                assert reopened == next_read.json()
+                assert frame_fragment in reopened["messages"][-1]["text"]
+                assert reopened["photo_inspection"]["latest_result"]["finding"] == finding
+                issued_pages = {entry["pdf_page"] for message in reopened["messages"] for entry in message.get("evidence", [])}
+                assert (223 in issued_pages) == (page == 223)
+                (tmp_path / "transcript.json").write_text(json.dumps(reopened, ensure_ascii=False, indent=2))
+    asyncio.run(run())
+
+
+def test_result_releases_database_locks_during_manual_lookup_and_can_retry(pg):
+    seed(pg)
+    entered = Event()
+    release = Event()
+    lookup_count = 0
+
+    class FlakyManual(Manual):
+        def search(self, fleet, engine, query, **kwargs):
+            nonlocal lookup_count
+            if query == COOLANT_QUERY:
+                lookup_count += 1
+                if lookup_count == 1:
+                    entered.set()
+                    if not release.wait(5):
+                        raise TimeoutError("Test did not release lookup")
+                    raise httpx.ConnectError("Catalogue unavailable")
+            return super().search(fleet, engine, query, **kwargs)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(visible_pump)) as model:
+            app = create_app(Settings(photo_chat_enabled=True), pool=pg, knowledge=FlakyManual(), vision_http=model)
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+            ) as client:
+                url = await create_dialog(client)
+                body = photo_body(1)
+                assert (await client.post(url + "/photo-messages", **body)).status_code == 200
+                photo_url = url + "/photos/" + body["data"]["photo_id"]
+                confirmation = await client.post(photo_url + "/confirmation", json={"version": 2, "decision": "confirmed"})
+                assert confirmation.status_code == 200
+                snapshot = confirmation.json()
+                result_url = photo_url + "/results"
+                result = {
+                    "version": snapshot["version"], "result_id": str(uuid4()),
+                    "text": "ОЖ выходит из нижнего отверстия.", "finding": "coolant_from_drain",
+                }
+                call = asyncio.create_task(client.post(result_url, json=result))
+                try:
+                    assert await asyncio.to_thread(entered.wait, 5)
+                    with pg.connection() as conn, conn.transaction():
+                        row = conn.execute(
+                            "SELECT pending_step FROM dialogs WHERE dialog_id = %s FOR UPDATE NOWAIT",
+                            (snapshot["dialog_id"],),
+                        ).fetchone()
+                        assert row["pending_step"] == "photo"
+                        conn.execute(
+                            "SELECT vehicle_id FROM vehicles WHERE fleet_id = 'demo' AND vehicle_id = %s FOR UPDATE NOWAIT",
+                            (snapshot["vehicle_id"],),
+                        )
+                    concurrent = await client.post(result_url, json=result)
+                    assert concurrent.status_code == 409
+                finally:
+                    release.set()
+                    failed = await call
+
+                assert failed.status_code == 503
+                assert (await client.get(url)).json() == snapshot
+                retried = await client.post(result_url, json=result)
+                assert retried.status_code == 200
+                saved = retried.json()
+                assert saved["messages"][-1]["evidence"][0]["pdf_page"] == 223
+                assert (await client.post(result_url, json=result)).json() == saved
+                assert lookup_count == 2
+                assert sum(message.get("photo_result_id") == result["result_id"] for message in saved["messages"]) == 1
     asyncio.run(run())

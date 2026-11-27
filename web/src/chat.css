@@ -157,3 +157,5 @@
 @media(min-width:721px){.conversation-desk:has(.history-rail) { grid-template-columns:48px minmax(0,1fr); }}
 
 .chat-photo-result,.chat-photo-draft label { display:flex; align-items:center; gap:6px; font-size:.84rem; }
+
+.chat-photo-result select { min-width:0; max-width:100%; }
