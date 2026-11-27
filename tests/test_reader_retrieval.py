@@ -114,6 +114,17 @@ def test_search_can_keep_technical_abbreviations_and_append_one_definition_per_c
     assert expand_manual_abbreviations(unchanged) == unchanged
 
 
+def test_local_search_applies_the_selected_manual_scope_before_ranking():
+    engine = "ЯМЗ-536"
+    evidence = dict(text="Зазор клапанов регулируют на холодном двигателе.", engine_scope=[engine])
+    usage = window("usage", 10, manual_id="yamz-536-re", **evidence)
+    repair = window("repair", 15, manual_id="yamz-536-rk", **evidence)
+    db = local_search([usage, repair])
+    db._expand = lambda question: question
+    assert db.search("demo", engine, "Какой зазор клапанов?", manual_ids=["yamz-536-rk"]) == [repair]
+    assert db.search("demo", engine, "Какой зазор клапанов по РЭ?", manual_ids=["yamz-536-rk"]) == []
+
+
 def test_requested_manual_type_and_table_row_beat_repeated_topic_in_another_document():
     from app.knowledge.retrieve import rank, requested_manuals
 

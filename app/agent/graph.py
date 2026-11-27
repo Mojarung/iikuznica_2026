@@ -74,6 +74,7 @@ class Turn(TypedDict, total=False):
     model_status: str
     context_question: str
     context_evidence: list[dict]
+    context_manual_ids: list[str]
 
 
 class Agent:
@@ -114,6 +115,8 @@ class Agent:
         )
         if result.get("context_question") and result["reply"].get("evidence"):
             result["reply"]["context_question"] = result["context_question"]
+            if "context_manual_ids" in result:
+                result["reply"]["context_manual_ids"] = result["context_manual_ids"]
         return result
 
     def choose(self, state: Turn) -> dict:
@@ -193,7 +196,7 @@ class Agent:
             remaining = context_deadline - perf_counter()
             fallback = None
             if decision.mode == "standalone" and remaining >= 1:
-                fallback = previous_reference(self.http, base, model, question, topics, timeout=min(4, remaining))
+                fallback = previous_reference(self.http, base, model, question, topics, timeout=remaining)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             log.info("dialog_context_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
             return None
@@ -212,34 +215,37 @@ class Agent:
         if mode not in {"follow_up", "source"} or not 1 <= (anchor or 0) <= len(topics):
             return None
         topic = topics[anchor - 1]
-        manuals = requested_manuals(question)
+        explicit_manuals = requested_manuals(question)
+        manuals = explicit_manuals if explicit_manuals is not None else topic.manual_ids
+        scope = {} if manuals is None else {"context_manual_ids": sorted(manuals)}
         evidence = topic.evidence if manuals is None else [
             item for item in topic.evidence if item.get("manual_id") in manuals
         ]
         if mode == "source":
             if not evidence:
                 return None
-            return {"tool": "refuse", "context_question": topic.question, "reply": {
+            return {"tool": "refuse", "context_question": topic.question, **scope, "reply": {
                 "kind": "evidence", "evidence": evidence,
                 "text": "В предыдущем ответе по этой теме были эти страницы.",
                 "subject": topic.subject,
             }}
         if fallback:
-            previous_question = topic.question if manuals is None else topical_question(topic.question)
+            previous_question = topic.question if explicit_manuals is None else topical_question(topic.question)
             query = previous_question + "\n" + question
             log.info("dialog_reference_recovered trace_id=%s", state.get("trace_id"))
             return {"tool": "search_manuals", "search_question": query, "context_question": query,
-                    "context_evidence": evidence}
+                    "context_evidence": evidence, **scope}
         query = (decision.query or "").strip()
+        query_manuals = requested_manuals(query)
         if (not query or literals(query) != literals(question)
                 or mentioned_engines(query) - {state["engine"]}
-                or requested_manuals(query) != manuals):
+                or (query_manuals != explicit_manuals and query_manuals != manuals)):
             log.info("dialog_context_rewrite_rejected trace_id=%s", state.get("trace_id"))
             query = question
         # The selected topic can still support a follow-up that mentions a new
         # value or property. Its citation is a reader candidate, not a conclusion.
         return {"tool": "search_manuals", "search_question": query, "context_question": query,
-                "context_evidence": evidence}
+                "context_evidence": evidence, **scope}
 
     def choose_with_model(self, state: Turn, requested: str) -> dict:
         if not self.model_slots.acquire(blocking=False):
@@ -316,7 +322,8 @@ class Agent:
             question = state["question"]
         start = perf_counter()
         try:
-            candidates = self.knowledge.search(state["fleet_id"], state["engine"], search_question)
+            scope = {"manual_ids": state["context_manual_ids"]} if "context_manual_ids" in state else {}
+            candidates = self.knowledge.search(state["fleet_id"], state["engine"], search_question, **scope)
         except Exception as exc:
             log.warning("manual_search_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
             return {"reply": {"kind": "error", "evidence": [],
@@ -385,9 +392,10 @@ class Agent:
 
     def answer_parts(self, state, parts, initial, question, full_reply):
         replies = []
+        scope = {"manual_ids": state["context_manual_ids"]} if "context_manual_ids" in state else {}
         for part in parts:
             try:
-                found = self.knowledge.search(state["fleet_id"], state["engine"], part)
+                found = self.knowledge.search(state["fleet_id"], state["engine"], part, **scope)
             except Exception as exc:
                 log.warning("part_search_unavailable trace_id=%s error=%s", state.get("trace_id"),
                             type(exc).__name__)

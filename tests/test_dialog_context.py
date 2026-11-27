@@ -174,6 +174,24 @@ def test_follow_up_rewrite_preserves_the_requested_manual_type():
     assert result["context_evidence"] == []
 
 
+def test_dialog_recovers_the_explicit_manual_from_older_messages():
+    history = [HISTORY[0] | {"text": "Как регулируют зазоры клапанов по РК?"}, HISTORY[1]]
+    topic = topics_from_history(history, "ЯМЗ-536")[0]
+    assert "yamz-536-rk" in topic.manual_ids
+    assert "yamz-536-re" not in topic.manual_ids
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_linked_question_uses_saved_manual_scope_until_the_user_overrides_it(override):
+    repair = SOURCE | {"source_id": "repair-page", "manual_id": "yamz-536-rk", "pdf_page": 327}
+    history = [HISTORY[0], HISTORY[1] | {"evidence": [SOURCE, repair], "context_manual_ids": ["yamz-536-rk"]}]
+    question = "Покажи страницу именно из РЭ" if override else "Открой прежнюю страницу"
+    agent = context_agent({"mode": "source", "anchor": 1})
+    response = agent.turn("question", engine="ЯМЗ-536", question=question, dialog_messages=history)["reply"]
+    assert response["evidence"] == ([SOURCE] if override else [repair])
+    assert ("yamz-536-re" if override else "yamz-536-rk") in response["context_manual_ids"]
+
+
 def test_rewrite_cannot_drop_spelled_quantity_or_swap_unit():
     assert literals("А пятидесяти часов хватит?") == literals(
         "Хватит ли пятидесяти часов для обкатки двигателя?"
@@ -339,6 +357,38 @@ def test_second_context_pass_reopens_only_the_selected_applicable_source(questio
     else:
         assert route["tool"] == "refuse"
         assert route["reply"]["evidence"] == expected
+
+
+@pytest.mark.parametrize(("scope", "recovered"), [("needs_reference", True), ("instance_fact", False), ("self_contained", False)])
+def test_quoted_topic_only_recovers_an_underdetermined_manual_question(scope, recovered):
+    cited = SOURCE | {"quote": "Регулировка тепловых зазоров клапанов на холодном двигателе."}
+    history = [HISTORY[0], HISTORY[1] | {"evidence": [cited]}]
+    source_calls = []
+
+    def respond(request):
+        data = json.loads(request.content)
+        properties = data["format"]["properties"]
+        if "mode" in properties:
+            result = {"mode": "standalone"}
+        elif "scope" in properties:
+            result = {"scope": scope}
+        else:
+            topics = json.loads(data["messages"][-1]["content"])["previous_topics_newest_first"]
+            source_calls.append("citations" in topics[0])
+            if source_calls[-1]:
+                assert topics[0]["citations"][0]["quote"] == cited["quote"]
+                result = {"action": "use_previous", "topic_id": 1}
+            else:
+                result = {"action": "use_current_only", "topic_id": None}
+        return httpx.Response(200, json={"message": {"content": json.dumps(result)}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        agent = Agent(Settings(dialog_context_model="fixture"), client, None)
+        result = agent.route_with_context({
+            "engine": "ЯМЗ-536", "question": "И какой предел допустим?", "dialog_messages": history,
+        })
+    assert source_calls == ([False, True] if recovered else [False])
+    assert (result is not None) is recovered
 
 
 def test_second_context_pass_skips_an_exhausted_budget(monkeypatch):
