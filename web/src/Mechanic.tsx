@@ -3,7 +3,7 @@ import { Icon } from "./Icon";
 import { type ClipboardEvent, type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   api, ApiError, type Check, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
-  confidenceMinimum, outcome, post, postPhoto, type PhotoAction, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
+  confidenceMinimum, type InspectionFinding, inspectionFindings, outcome, post, postPhoto, type PhotoAction, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
   type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 import { SourcePage } from "./SourcePage";
@@ -84,6 +84,7 @@ export function Mechanic({ profile, vehicles, selection }: {
   const [attachment, setAttachment] = useState<{ file: File; id: string }>();
   const [previewUrl, setPreviewUrl] = useState("");
   const [resultMode, setResultMode] = useState(false);
+  const [finding, setFinding] = useState<InspectionFinding>("unclear");
   const [linkNewFrame, setLinkNewFrame] = useState(false);
   const [photoError, setPhotoError] = useState("");
   const [photoStatus, setPhotoStatus] = useState("");
@@ -291,6 +292,7 @@ export function Mechanic({ profile, vehicles, selection }: {
     setOutgoing(undefined);
     setAttachment(undefined);
     setResultMode(false);
+    setFinding("unclear");
     setLinkNewFrame(false);
     setReconciling(undefined);
     setPhotoRetry(undefined);
@@ -310,7 +312,10 @@ export function Mechanic({ profile, vehicles, selection }: {
       setAttachment(undefined);
       setLinkNewFrame(false);
     }
-    if (action.kind === "result") setResultMode(false);
+    if (action.kind === "result") {
+      setResultMode(false);
+      setFinding("unclear");
+    }
     if (action.kind !== "decision") setQuestion("");
     setReconciling(undefined);
     setPhotoRetry(undefined);
@@ -387,7 +392,7 @@ export function Mechanic({ profile, vehicles, selection }: {
       const inspectionPhotoId = linkNewFrame ? inspection?.confirmed_step?.photo_id : undefined;
       void act("photo", undefined, { kind: "upload", ...attachment, caption: text, inspectionPhotoId });
     } else if (activeResultMode && lastPhoto && text) {
-      void act("photo", undefined, { kind: "result", id: lastPhoto, resultId: crypto.randomUUID(), text });
+      void act("photo", undefined, { kind: "result", id: lastPhoto, resultId: crypto.randomUUID(), text, finding });
     } else if (text) {
       void act("messages", text);
     }
@@ -465,6 +470,8 @@ export function Mechanic({ profile, vehicles, selection }: {
               {message.role === "user" && message.photo_added_at && message.photo_id &&
                 <ChatPhoto profile={profile} dialogId={dialog.dialog_id} id={message.photo_id}
                   addedAt={message.photo_added_at} checkedAt={message.photo_audio_checked_at} enabled={photoEnabled}/>}
+              {message.photo_finding && message.photo_finding !== "unclear" &&
+                <small>{inspectionFindings[message.photo_finding]}</small>}
               <p>{message.text}</p>
               {canAttach && message.role === "assistant" && message.photo_stage === "confirm_candidate" &&
                 (message.photo_id !== lastPhoto ? <small>Осмотр продолжен по новому фото</small> :
@@ -541,8 +548,22 @@ export function Mechanic({ profile, vehicles, selection }: {
             </div>}
             {resultAvailable && !attachment && <label className="chat-photo-result">
               <input type="checkbox" checked={activeResultMode} disabled={locked || dialog?.pending}
-                onChange={event => { setResultMode(event.target.checked); composer.current?.focus(); }}/>
+                onChange={event => {
+                  setResultMode(event.target.checked);
+                  if (!event.target.checked) { setFinding("unclear"); setPhotoRetry(undefined); }
+                  composer.current?.focus();
+                }}/>
               Результат осмотра
+            </label>}
+            {activeResultMode && <label className="chat-photo-result">
+              Что подтверждено
+              <select value={finding} disabled={locked || dialog?.pending} onChange={event => {
+                setFinding(event.target.value as InspectionFinding);
+                setPhotoRetry(undefined);
+              }}>
+                {Object.entries(inspectionFindings).map(([value, label]) =>
+                  <option key={value} value={value}>{label}</option>)}
+              </select>
             </label>}
             <textarea id="question" ref={composer} rows={2}
               aria-label={attachment ? "Заметка к снимку" : activeResultMode ? "Результат осмотра" : "Вопрос механику"}

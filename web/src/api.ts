@@ -92,7 +92,7 @@ export interface Dialog {
   session_id: string;
   messages: {
     role: "user" | "assistant"; text: string; evidence?: Evidence[]; kind?: string;
-    photo_id?: string; photo_stage?: string; photo_result_id?: string; photo_added_at?: string; photo_audio_checked_at?: string;
+    photo_id?: string; photo_stage?: string; photo_result_id?: string; photo_finding?: InspectionFinding; photo_added_at?: string; photo_audio_checked_at?: string;
   }[];
   diagnosis: Diagnosis | null;
   ticket: Ticket | null;
@@ -101,15 +101,23 @@ export interface Dialog {
   photo_inspection?: {
     latest_photo_id: string;
     confirmed_step: { photo_id: string; part: "water_pump"; step: string; source_id: string; pdf_page: number } | null;
-    latest_result: { photo_id: string; text: string } | null;
+    latest_result: { photo_id: string; text: string; finding?: InspectionFinding } | null;
     result_available: boolean;
   };
 }
 
+export const inspectionFindings = {
+  unclear: "Не удалось определить",
+  visible_moisture: "Видна влага, тип или место выхода неизвестны",
+  dry_trace: "Виден сухой след",
+  coolant_from_drain: "Подтверждена ОЖ из нижнего дренажного отверстия",
+} as const;
+export type InspectionFinding = keyof typeof inspectionFindings;
+
 export type PhotoDecision = "confirmed" | "rejected";
 export type PhotoAction =
   | { kind: "upload"; id: string; file: File; caption: string; inspectionPhotoId?: string }
-  | { kind: "result"; id: string; resultId: string; text: string }
+  | { kind: "result"; id: string; resultId: string; text: string; finding: InspectionFinding }
   | { kind: "decision"; id: string; decision: PhotoDecision };
 
 export const categoryLabel: Record<Category, string> = {
@@ -197,7 +205,7 @@ export function postPhoto(profile: Profile, dialog: Dialog, action: PhotoAction,
   }
   if (action.kind === "result") {
     return api<Dialog>(profile, photoPath(dialog.dialog_id, action.id) + "/results", {
-      ...post({ version: dialog.version, result_id: action.resultId, text: action.text }), signal,
+      ...post({ version: dialog.version, result_id: action.resultId, text: action.text, finding: action.finding }), signal,
     });
   }
   const body = new FormData();

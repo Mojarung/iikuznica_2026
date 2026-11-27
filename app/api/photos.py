@@ -12,8 +12,8 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.agent.photo_inspection import (
-    ASSESSMENT_TEXT, ENGINE, MAX_BODY_BYTES, MAX_PHOTO_BYTES, PhotoObservation,
-    inspection_context, inspection_instruction, normalize_photo,
+    ASSESSMENT_TEXT, ENGINE, MAX_BODY_BYTES, MAX_PHOTO_BYTES, InspectionFinding, PhotoObservation,
+    followup_instruction, inspection_context, inspection_instruction, normalize_photo, result_instruction,
 )
 from app.api.dependencies import Profile, profile
 from app.api.sessions import (
@@ -38,6 +38,7 @@ class Confirmation(Version):
 
 class InspectionResult(Version):
     result_id: UUID
+    finding: InspectionFinding = "unclear"
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
@@ -151,7 +152,8 @@ def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation, dig
         text = ASSESSMENT_TEXT[assessment]
         if fields.inspection_photo_id:
             photo["inspection_photo_id"] = str(fields.inspection_photo_id)
-            text = "Кадр добавлен к осмотру подтверждённого насоса. Запишите, что увидели при проверке."
+            context = inspection_context(row["messages"]) or {}
+            text = followup_instruction(observation, context.get("latest_result"))
             assessment = "followup_photo"
         messages = [
             photo | {"role": "user", "text": fields.caption or "Фото для осмотра",
@@ -301,28 +303,41 @@ def confirm_photo(dialog_id: UUID, photo_id: UUID, body: Confirmation, request: 
 def record_result(dialog_id: UUID, photo_id: UUID, body: InspectionResult, request: Request,
                   user: Profile = Depends(profile)):
     enabled(request)
-    with request.app.state.pool.connection() as conn, conn.transaction():
-        row = get_dialog(conn, user, dialog_id, locked=True, lock_vehicle=True)
+    state = request.app.state
+    result_id = str(body.result_id)
+    photo_id_text = str(photo_id)
+    with state.pool.connection() as conn, conn.transaction():
+        row = get_dialog(conn, user, dialog_id, locked=True)
         same_engine(row)
-        result_id = str(body.result_id)
-        photo_id = str(photo_id)
         for message in reversed(row["messages"]):
             if message.get("photo_result_id") == result_id:
-                if message.get("photo_id") != photo_id or message["text"] != body.text:
+                if (message.get("photo_id") != photo_id_text or message["text"] != body.text
+                        or message.get("photo_finding", "unclear") != body.finding):
                     raise HTTPException(409, "Результат с таким идентификатором уже сохранён.")
                 return dialog_response(conn, row)
 
         context = inspection_context(row["messages"]) or {}
         confirmed_step = context.get("confirmed_step")
-        if context.get("latest_photo_id") != photo_id or not context.get("result_available") or not confirmed_step:
+        if context.get("latest_photo_id") != photo_id_text or not context.get("result_available") or not confirmed_step:
             raise HTTPException(409, "Сначала подтвердите узел и откройте шаг осмотра.")
         claim_turn(conn, row, body.version, step="photo")
-        common = {"kind": "photo", "photo_id": photo_id, "inspection_photo_id": confirmed_step["photo_id"]}
+
+    saved = False
+    try:
+        try:
+            text, evidence = result_instruction(state.knowledge, row["fleet_id"], row["engine"], body.finding)
+        except Exception as exc:
+            raise HTTPException(503, "Руководство временно недоступно. Повторите сохранение результата.") from exc
+        common = {"kind": "photo", "photo_id": photo_id_text, "inspection_photo_id": confirmed_step["photo_id"]}
         messages = [
-            common | {"role": "user", "text": body.text, "photo_result_id": result_id},
-            assistant_message(common | {
-                "text": "Записала результат проверки. Если осмотр продолжается, приложите новый кадр.",
-                "photo_stage": "result_recorded", "evidence": [],
-            }),
+            common | {"role": "user", "text": body.text, "photo_result_id": result_id, "photo_finding": body.finding},
+            assistant_message(common | {"text": text, "photo_stage": "result_recorded", "evidence": evidence}),
         ]
-        return dialog_response(conn, row | save_turn(conn, row, messages, row["diagnosis"]))
+        with state.pool.connection() as conn, conn.transaction():
+            require_photo_claim(conn, user, row)
+            response = dialog_response(conn, row | save_turn(conn, row, messages, row["diagnosis"]))
+        saved = True
+        return response
+    finally:
+        if not saved:
+            release_turn(state.pool, row)

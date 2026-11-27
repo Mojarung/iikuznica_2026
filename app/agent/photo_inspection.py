@@ -64,21 +64,74 @@ def normalize_photo(data: bytes, content_type: str | None) -> bytes:
         raise ValueError("Не удалось открыть снимок. Выберите JPEG или PNG.") from exc
 
 
-def inspection_instruction(knowledge, fleet_id, engine):
-    for hit in knowledge.search(fleet_id, engine, CANONICAL_QUERY, mode="lexical", limit=10):
+InspectionFinding = Literal["unclear", "visible_moisture", "dry_trace", "coolant_from_drain"]
+COOLANT_QUERY = "Подтекает ОЖ из дренажного отверстия водяного насоса. Заменить водяной насос."
+DRAIN_CHECK = (
+    "При очном осмотре проверьте, есть ли течь из нижнего дренажного отверстия насоса. "
+    "На непрогретом двигателе кратковременные капли могут быть конденсатом."
+)
+RESULT_MESSAGES = {
+    "unclear": (
+        "Если место выхода жидкости пока не видно, приложите крупный кадр нижнего дренажного отверстия "
+        "и участка сразу под ним."
+    ),
+    "visible_moisture": (
+        "При очном осмотре проверьте, появляется ли свежая влага именно из нижнего дренажного отверстия. "
+        "Укажите, удалось ли подтвердить, что это охлаждающая жидкость."
+    ),
+    "dry_trace": (
+        "При очном осмотре проверьте, появляются ли свежие капли из нижнего дренажного отверстия. "
+        "Сухой след сам по себе не подтверждает течь."
+    ),
+    "coolant_from_drain": (
+        "Вы подтвердили, что охлаждающая жидкость выходит из дренажного отверстия. "
+        "Передайте результат ответственному механику. Для этого случая руководство указывает замену водяного насоса."
+    ),
+}
+
+
+def pump_evidence(knowledge, fleet_id, engine, page):
+    query = COOLANT_QUERY if page == 223 else CANONICAL_QUERY
+    required = (
+        ("21.1 подтекает ож из дренажного отверстия водяного насоса", "заменить водяной насос")
+        if page == 223 else
+        ("проверить отсутствие течи из дренажного отверстия", "конденсат")
+    )
+    for hit in knowledge.search(fleet_id, engine, query, mode="lexical", limit=10):
         normalized = " ".join(hit.get("text", "").casefold().split())
         if (hit.get("verified") is True and hit.get("manual_id") == "yamz-536-re"
-                and hit.get("pdf_page") == 162 and hit.get("source_sha256") == MANUAL_DIGEST
+                and hit.get("pdf_page") == page and hit.get("source_sha256") == MANUAL_DIGEST
                 and engine in hit.get("engine_scope", [])
-                and "проверить отсутствие течи из дренажного отверстия" in normalized
-                and "конденсат" in normalized
+                and all(fragment in normalized for fragment in required)
                 and knowledge.original(fleet_id, engine, hit["source_id"]) is not None):
-            return (
-                "При очном осмотре проверьте, есть ли течь из нижнего дренажного отверстия насоса. "
-                "На непрогретом двигателе кратковременные капли могут быть конденсатом.",
-                [hit | {"quote": hit["text"]}],
-            )
-    return NO_SOURCE, []
+            return [hit | {"quote": hit["text"]}]
+    return []
+
+
+def inspection_instruction(knowledge, fleet_id, engine):
+    evidence = pump_evidence(knowledge, fleet_id, engine, 162)
+    return (DRAIN_CHECK, evidence) if evidence else (NO_SOURCE, [])
+
+
+def result_instruction(knowledge, fleet_id, engine, finding: InspectionFinding):
+    page = 223 if finding == "coolant_from_drain" else 162
+    evidence = pump_evidence(knowledge, fleet_id, engine, page)
+    return (RESULT_MESSAGES[finding], evidence) if evidence else (NO_SOURCE, [])
+
+
+def followup_instruction(observation: PhotoObservation, result):
+    if observation.view == "dark_or_blurry":
+        return "Переснимите нижнюю часть насоса при хорошем освещении, чтобы было видно дренажное отверстие."
+    if observation.view == "too_wide":
+        return "Добавьте крупный кадр нижней части насоса с дренажным отверстием."
+    if observation.view == "context_missing" or observation.part != "possible_water_pump":
+        return "Добавьте общий план насоса и участок, который показан на этом кадре."
+    finding = (result or {}).get("finding")
+    if finding == "coolant_from_drain":
+        return "Кадр сохранён вместе с вашим результатом проверки для ответственного механика."
+    if finding == "dry_trace":
+        return "Кадр сохранён. Видели ли вы свежие капли из отверстия при очном осмотре?"
+    return "Кадр сохранён. Укажите, удалось ли при осмотре определить место выхода и тип жидкости."
 
 
 def inspection_context(messages):
@@ -95,7 +148,10 @@ def inspection_context(messages):
             inspection_photo_id = message.get("inspection_photo_id") or photo_id
         if message.get("photo_result_id"):
             result_inspection_id = message.get("inspection_photo_id") or photo_id
-            results.setdefault(result_inspection_id, {"photo_id": photo_id, "text": message["text"]})
+            result = {"photo_id": photo_id, "text": message["text"]}
+            if "photo_finding" in message:
+                result["finding"] = message["photo_finding"]
+            results.setdefault(result_inspection_id, result)
         if confirmed is None and message.get("photo_stage") == "confirmed" and message.get("evidence"):
             source = message["evidence"][0]
             confirmed = {

@@ -124,14 +124,21 @@ test.describe("Фотоосмотр через браузер и реальны�
     await expect(log.getByText(/PDF 173/)).toHaveCount(3, { timeout: 15_000 });
     await expect(log.getByText(/Уточните, для какого узла/)).toHaveCount(0);
     await page.getByRole("checkbox", { name: "Результат осмотра" }).check();
+    await page.getByLabel("Что подтверждено").selectOption("visible_moisture");
     await page.getByRole("textbox", { name: "Результат осмотра" }).fill("Две капли за 3 минуты.");
     await page.getByRole("button", { name: "Отправить", exact: true }).click();
     await expect(log.getByText("Две капли за 3 минуты.")).toBeVisible();
-    await page.getByLabel("Файл для фотоосмотра").setInputFiles(await testImage(page, 321, 240, "image/jpeg"));
+    await page.getByLabel("Файл для фотоосмотра").setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
     await page.getByRole("checkbox", { name: "Это тот же насос" }).check();
     await page.getByRole("button", { name: "Отправить на фотоосмотр" }).click();
-    await expect(log.getByText(/Кадр добавлен к осмотру подтверждённого насоса/)).toBeVisible();
-    await expect(log.getByText(/PDF 162/)).toHaveCount(1);
+    await expect(log.getByText(/определить место выхода и тип жидкости/)).toBeVisible();
+    await expect(log.getByText(/PDF 223/)).toHaveCount(0);
+    await page.getByRole("checkbox", { name: "Результат осмотра" }).check();
+    await page.getByLabel("Что подтверждено").selectOption("coolant_from_drain");
+    await page.getByRole("textbox", { name: "Результат осмотра" }).fill("ОЖ выходит именно из нижнего дренажа.");
+    await page.getByRole("button", { name: "Отправить", exact: true }).click();
+    await expect(log.getByText(/PDF 223/)).toBeVisible();
+    await expect(log.getByText(/руководство указывает замену/)).toBeVisible();
     const transcript = await log.innerText();
     expect(transcript.indexOf("Как проверить зазор клапанов?")).toBeLessThan(transcript.indexOf("На корпусе вижу влажный след."));
     expect(transcript.indexOf("На корпусе вижу влажный след.")).toBeLessThan(transcript.indexOf("При очном осмотре"));
@@ -144,11 +151,11 @@ test.describe("Фотоосмотр через браузер и реальны�
     await log.getByRole("button", { name: "Увеличить снимок" }).first().click();
     await expect(page.getByRole("dialog", { name: "Снимок для осмотра" })).toBeVisible();
     await page.getByRole("dialog").getByRole("button", { name: "Закрыть" }).click();
-    await openSource(page, 162);
-    await expect(page.getByRole("img", { name: /страница 162/i })).toBeVisible();
+    await openSource(page, 223);
+    await expect(page.getByRole("img", { name: /страница 223/i })).toBeVisible();
     await writeFile(info.outputPath("transcript.txt"), transcript);
     await info.attach("переписка", { body: Buffer.from(transcript), contentType: "text/plain; charset=utf-8" });
-    await page.screenshot({ path: info.outputPath("pdf162.png") });
+    await page.screenshot({ path: info.outputPath("pdf223.png") });
   });
 
   test("плохой PNG, отказ механика и смена машины", async ({ page }, info) => {
