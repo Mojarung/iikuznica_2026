@@ -36,7 +36,7 @@ def check_answer(client, row, selection, source_engine):
     term_match = all(term.casefold().replace("ё", "е") in normalized
                      for term in row.get("answer_terms", []))
     declined = any(marker in normalized for marker in (
-        "недостаточно", "не найдено", "нет достаточ", "нужн", "уточните", "не могу",
+        "недостаточно", "не найдено", "нет достаточ", "нужен", "нужн", "уточните", "не могу",
         "не относится", "не примен", "нельзя", "недоступ",
     ))
     if row["pages"]:

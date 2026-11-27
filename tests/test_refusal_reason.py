@@ -110,6 +110,11 @@ def test_missing_manual_norm_requires_an_applicable_technical_source():
     ("Сколько ампер-часов отдаст батарея, если измерено только напряжение покоя?", "контролируемого разряда"),
     ("Оформлено ли в учёте списание головки, помеченной краской?", "акт списания"),
     ("Назови номер моего заказа на эвакуатор и имя водителя.", "журнал диспетчера"),
+    ("Какое фактическое давление открытия предохранительного клапана было на проверке, если в акте только статус?", "выгрузка стенда"),
+    ("Какая партия прокладок пришла с последней поставкой, если в заказе только номенклатура?", "приходную накладную"),
+    ("Можно считать, что цепь поменяли после смены, потому что шум стал тише?", "заказ-наряд"),
+    ("Какой была фактическая температура батареи в момент пуска? Есть только ток пуска.", "температура аккумулятора"),
+    ("Фактическая температура масла в момент проверки неизвестна. Записали только давление. Какой она была?", "температура масла"),
 ])
 def test_missing_source_explains_which_record_is_needed(question, expected):
     assert expected in refusal_reason(question)
@@ -142,6 +147,8 @@ def test_missing_source_explains_which_record_is_needed(question, expected):
     "Какое цетановое число должно быть у топлива по руководству?",
     "Как считать обороты по шкале времени осциллограммы?",
     "Какой метод измерения твёрдости по Виккерсу указан в руководстве?",
+    "Какое давление открытия предохранительного клапана указано в руководстве?",
+    "Какая температура масла должна быть в момент замера по руководству?",
 ])
 def test_request_for_a_procedure_or_limit_stays_in_manual_search(question):
     assert refusal_reason(question) is None
@@ -153,6 +160,34 @@ def test_known_record_takes_precedence_over_generic_symptom_without_calling_mode
                           "Данных нет. Подтверди, что исполнитель действительно проверил конкретный двигатель."})
     assert result["tool"] == "refuse"
     assert "акт выполненных работ" in result["reply"]["text"] and result["reply"]["evidence"] == []
+
+
+def test_instrument_checkout_is_resolved_with_the_shift_record():
+    agent = Agent(Settings(llm_model=None), None, None)
+    result = agent.choose({"intent": "question", "engine": "ЯМЗ-536", "question":
+                           "Кто подписал выдачу диагностического прибора? Есть только инвентарный номер."})
+    assert result["tool"] == "refuse" and result["reply"]["evidence"] == []
+    assert "журнал выдачи" in result["reply"]["text"]
+    assert all(key in result["reply"]["text"] for key in ("инвентарному номеру", "дате", "смене"))
+    assert refusal_reason("Кто по инструкции имеет право выдавать прибор в смену?") is None
+
+
+def test_actual_belt_deflection_requires_force_and_measurement_point():
+    answer = refusal_reason("Ремень после регулировки не шумел. Какой фактический прогиб измерили при проверке?")
+    assert answer and all(term in answer for term in ("протокол", "усилие", "точк", "повтор"))
+    assert refusal_reason("Как проверить прогиб ремня после регулировки?") is None
+
+
+def test_duration_for_disabled_cooling_cannot_use_a_normal_mode_citation():
+    class NoSearch:
+        def search(self, fleet, engine, question):
+            pytest.fail("A normal-mode search cannot support a disabled cooling mode")
+
+    agent = Agent(Settings(llm_model=None), None, NoSearch())
+    reply = agent.search({"intent": "question", "fleet_id": "test", "engine": "ЗМЗ-5234.10",
+                          "question": "Как долго можно запускать двигатель без циркуляции охлаждающей жидкости?"})["reply"]
+    assert reply["kind"] == "evidence" and not reply["evidence"]
+    assert "методику" in reply["text"] and not any(char.isnumeric() for char in reply["text"])
 
 
 def test_named_clutch_is_not_parsed_as_a_conflicting_engine():

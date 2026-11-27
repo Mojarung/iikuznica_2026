@@ -13,13 +13,16 @@ from app.agent.dialog_context import checked_followup, conversation_action, deci
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
     VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
-    combine_answers, conditional_catalogue_reply, make_reply, make_verdict, mentioned_engines, question_parts,
+    combine_answers, conditional_catalogue_reply, make_reply, make_verdict, mentioned_engines,
+    press_fit_conflict_reply, question_parts,
     ranked_excerpts, reviewed_clause,
     unusable_diagnosis_reason,
 )
 from app.agent.limitations import limitation_for
 from app.agent.quote_reader import REFERENCE_IDENTITY, may_reference_position, read_quotes, reader_fragments
-from app.agent.refusal_reason import explain_missing_evidence, hot_adjustment_refusal, missing_manual_requirement, refusal_reason
+from app.agent.refusal_reason import (
+    disabled_duration_requirement, explain_missing_evidence, hot_adjustment_refusal, missing_manual_requirement, refusal_reason,
+)
 from app.agent.tools import TOOLS, RouteChoice
 from app.integrations.ml import diagnose
 from app.integrations.observation import UNKNOWN_DESCRIPTION, public_observation
@@ -398,6 +401,8 @@ class Agent:
         if not automatic and state.get("context_question") and not state.get("context_source_lookup"):
             # Use resolved references to find sources. Judge the answer against the user's actual request.
             question = state["question"]
+        if not automatic and (requirement := disabled_duration_requirement(search_question)):
+            return {"reply": {"kind": "evidence", "text": requirement, "evidence": []}}
         start = perf_counter()
         try:
             scope = {"manual_ids": state["context_manual_ids"]} if "context_manual_ids" in state else {}
@@ -410,6 +415,8 @@ class Agent:
                  perf_counter() - start, len(candidates))
         if not automatic and (cold := hot_adjustment_refusal(question)):
             return {"reply": {"kind": "evidence", "text": cold, "evidence": []}}
+        if not automatic and (conflict := press_fit_conflict_reply(state["engine"], question, candidates)):
+            return {"reply": conflict}
         if not automatic and (catalogue := conditional_catalogue_reply(state["engine"], question, candidates)):
             return {"reply": catalogue}
         reply = make_reply(state["engine"], candidates, question, automatic)
