@@ -1,12 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { checkDate, outcome, type Check, type Vehicle } from "./api";
 import { Icon } from "./Icon";
-import { normalize, searchFields } from "./vehicleSearch";
-import "./machine-picker.css";
-
-const shortDate = new Intl.DateTimeFormat("ru-RU", {
-  day: "2-digit", month: "2-digit", year: "numeric", timeZone: "Europe/Moscow",
-});
+import { normalize, vehicleMatchesQuery } from "./vehicleSearch";
+import { VehiclePlate } from "./VehiclePlate";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 
 type Props = {
   vehicles: Vehicle[];
@@ -18,111 +17,103 @@ type Props = {
   choose: (vehicleId: string, sessionId: string) => void;
 };
 
+const shortDate = new Intl.DateTimeFormat("ru-RU", {
+  day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Europe/Moscow",
+});
+const shortTime = new Intl.DateTimeFormat("ru-RU", {
+  hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow",
+});
+
 export function MachinePicker({ vehicles, vehicle, vehicleId, sessionId, checks, locked, choose }: Props) {
-  const [mode, setMode] = useState<"vehicle" | "check" | null>(null);
+  const [vehicleOpen, setVehicleOpen] = useState(false);
+  const [checkOpen, setCheckOpen] = useState(false);
   const [filter, setFilter] = useState("");
-  const dialog = useRef<HTMLDialogElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const vehicleTitle = useRef<HTMLHeadingElement>(null);
   const results = useRef<HTMLUListElement>(null);
-  const dialogId = useId();
-  const titleId = useId();
-  const currentCheck = checks.find(check => check.session_id === sessionId);
+  const vehicleTrigger = useRef<HTMLButtonElement>(null);
+  const checkTrigger = useRef<HTMLButtonElement>(null);
   const query = normalize(filter);
-  const matches = mode === "vehicle" ? vehicles.filter(item =>
-    !query || searchFields(item).some(value => normalize(value).includes(query))) : [];
+  const matches = vehicles.filter(item => !query || vehicleMatchesQuery(item, query));
   const currentIndex = query ? -1 : matches.findIndex(item => item.vehicle_id === vehicleId);
   if (currentIndex > 0) matches.unshift(...matches.splice(currentIndex, 1));
-
-  useLayoutEffect(() => {
-    if (!mode || !dialog.current || dialog.current.open) return;
-    dialog.current.showModal();
-    if (mode === "vehicle" && window.matchMedia("(pointer: fine)").matches) search.current?.focus();
-  }, [mode]);
-
-  function open(next: "vehicle" | "check") {
-    setFilter("");
-    setMode(next);
-  }
+  const currentCheck = checks.find(check => check.session_id === sessionId);
+  const selectedDate = currentCheck ? new Date(currentCheck.checked_at) : undefined;
 
   function pickVehicle(item: Vehicle) {
-    if (item.vehicle_id !== vehicleId) choose(item.vehicle_id, item.latest.session_id);
-    dialog.current?.close();
+    if (item.vehicle_id !== vehicleId) choose(item.vehicle_id, item.latest?.session_id ?? "");
+    setVehicleOpen(false);
   }
 
-  return <>
-    <div className="machine-context">
-      <button type="button" className="machine-trigger" disabled={locked || !vehicles.length}
-        aria-label={vehicleId ? "Сменить машину: " + vehicleId : "Выбрать машину"}
-        aria-haspopup="dialog" aria-expanded={mode === "vehicle"} aria-controls={dialogId}
-        onClick={() => open("vehicle")}>
-        <Icon name="fleet"/>
-        <span><strong>{vehicleId || "Выбрать машину"}</strong>{vehicle && <small>{vehicle.engine_model}</small>}</span>
+  return <div className="machine-context">
+    <Dialog open={vehicleOpen} onOpenChange={open => { if (open) setFilter(""); setVehicleOpen(open); }}>
+      <DialogTrigger render={<Button ref={vehicleTrigger} variant="outline" className="machine-trigger"
+        disabled={locked || !vehicles.length} aria-label={vehicleId ? "Сменить машину: " + vehicleId : "Выбрать машину"} />}>
+        <span><small>{vehicleId ? "Сменить машину" : "Машина"}</small>{vehicleId ? <VehiclePlate value={vehicleId}/> : <strong>Выбрать машину</strong>}{vehicle && <small>{vehicle.engine_model}</small>}</span>
         <Icon name="down"/>
-      </button>
-      <button type="button" className="machine-trigger" disabled={locked || !checks.length}
-        aria-label={"Дата проверки" + (currentCheck ? ": " + checkDate(currentCheck.checked_at) : "")}
-        aria-haspopup="dialog" aria-expanded={mode === "check"} aria-controls={dialogId}
-        onClick={() => open("check")}>
-        <Icon name="calendar"/>
-        <span><small>Проверка</small><strong>{currentCheck ? shortDate.format(new Date(currentCheck.checked_at)) : sessionId || "—"}</strong></span>
-        <Icon name="down"/>
-      </button>
-    </div>
-    <dialog ref={dialog} id={dialogId} aria-labelledby={titleId} className="machine-picker"
-      onClose={() => setMode(null)} onClick={event => {
-        if (event.target === event.currentTarget) event.currentTarget.close();
-      }}>
-      {mode && <div className="machine-picker-body">
-        <div className="machine-picker-heading">
-          <div>
-            <h2 id={titleId}>{mode === "vehicle" ? "Выбрать машину" : "Выбрать проверку"}</h2>
-            {mode === "check" && <p>{vehicleId}{vehicle && " · " + vehicle.display_model}</p>}
-          </div>
-          <button type="button" className="machine-picker-close" aria-label="Закрыть"
-            onClick={() => dialog.current?.close()}><Icon name="close"/></button>
+      </DialogTrigger>
+      <DialogContent className="picker-dialog" initialFocus={interaction => interaction === "touch" ? vehicleTitle.current : search.current}
+        finalFocus={vehicleTrigger}>
+        <DialogTitle ref={vehicleTitle} tabIndex={-1}>Выбрать машину</DialogTitle>
+        <DialogDescription>Введите госномер, гаражный номер или двигатель и выберите машину из списка.</DialogDescription>
+        <div className="picker-search">
+          <Icon name="search"/>
+          <Input ref={search} type="search" aria-label="Поиск машины" placeholder="Номер, гараж или двигатель" value={filter}
+            onChange={event => { setFilter(event.target.value); if (results.current) results.current.scrollTop = 0; }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "ArrowDown" && matches.length) {
+                event.preventDefault();
+                results.current?.querySelector("button")?.focus();
+              }
+              if (event.key === "Enter" && matches.length === 1) pickVehicle(matches[0]);
+            }} />
         </div>
-        {mode === "vehicle" ? <>
-          <div className="machine-picker-search">
-            <Icon name="search"/>
-            <input ref={search} type="search" aria-label="Поиск машины" placeholder="Номер, гараж или двигатель"
-              value={filter} onChange={event => {
-                setFilter(event.target.value);
-                if (results.current) results.current.scrollTop = 0;
-              }} onKeyDown={event => {
-                if (event.nativeEvent.isComposing) return;
-                if (event.key === "ArrowDown" && matches.length) {
-                  event.preventDefault();
-                  results.current?.querySelector("button")?.focus();
-                }
-                if (event.key === "Enter" && matches.length === 1) pickVehicle(matches[0]);
-              }}/>
-          </div>
-          {matches.length ? <ul ref={results} className="machine-picker-list" aria-label="Машины">
-            {matches.map(item => <li key={item.vehicle_id}>
-              <button type="button" className="machine-picker-row" aria-current={item.vehicle_id === vehicleId || undefined}
-                onClick={() => pickVehicle(item)}>
-                <span className="machine-picker-emblem"><Icon name="fleet"/></span>
-                <span><strong>{item.vehicle_id} <small>Гараж {item.garage_no}</small></strong>
-                  <span className="machine-picker-meta">{item.display_model || item.make} · {item.engine_model}</span></span>
-                {item.vehicle_id === vehicleId && <Icon name="check"/>}
-              </button>
-            </li>)}
-          </ul> : <p role="status" className="machine-picker-empty">Машины не найдены</p>}
-        </> : <ul className="machine-picker-list" aria-label="Проверки">
+        {matches.length ? <ul ref={results} className="picker-results" aria-label="Машины">
+          {matches.map(item => <li key={item.vehicle_id}>
+            <Button variant="ghost" className="picker-row" aria-current={item.vehicle_id === vehicleId || undefined}
+              onClick={() => pickVehicle(item)}>
+              <span><VehiclePlate value={item.vehicle_id}/><small>Гараж {item.garage_no} · {item.display_model || item.make} · {item.engine_model}</small></span>
+              {item.vehicle_id === vehicleId && <Icon name="check"/>}
+            </Button>
+          </li>)}
+        </ul> : <div className="picker-empty"><p role="status" className="muted">По этому запросу машины не найдены.</p>
+          <Button variant="outline" onClick={() => { setFilter(""); search.current?.focus(); }}>Показать все машины</Button></div>}
+      </DialogContent>
+    </Dialog>
+    <Dialog open={checkOpen} onOpenChange={setCheckOpen}>
+      <DialogTrigger render={<Button ref={checkTrigger} variant="outline" className="machine-trigger"
+        disabled={locked || !checks.length}
+        aria-label={"Дата проверки" + (currentCheck ? ": " + checkDate(currentCheck.checked_at) + ", " + sessionId : "")} />}>
+        <span>
+          <small>Выбрать дату</small>
+          {selectedDate && currentCheck ? <time dateTime={currentCheck.checked_at}>
+            <strong>{shortDate.format(selectedDate)}</strong>
+            <small>{shortTime.format(selectedDate)} МСК</small>
+          </time> : <strong>{sessionId || "Нет записей"}</strong>}
+        </span>
+        <Icon name="down"/>
+      </DialogTrigger>
+      <DialogContent className="picker-dialog" finalFocus={checkTrigger}>
+        <DialogTitle>Выбрать проверку</DialogTitle>
+        <div className="picker-recording-context">
+          <VehiclePlate value={vehicleId}/>
+          {vehicle && <span>{vehicle.engine_model}</span>}
+        </div>
+        <DialogDescription>Выберите дату и время записи. Для другой записи откроется новый чат.</DialogDescription>
+        <ul className="picker-results" aria-label="Проверки">
           {checks.map(check => <li key={check.session_id}>
-            <button type="button" className="machine-picker-row" aria-current={check.session_id === sessionId || undefined}
+            <Button variant="ghost" className="picker-row" aria-current={check.session_id === sessionId || undefined}
               onClick={() => {
                 if (check.session_id !== sessionId) choose(vehicleId, check.session_id);
-                dialog.current?.close();
+                setCheckOpen(false);
               }}>
-              <span className="machine-picker-emblem"><Icon name="calendar"/></span>
-              <span><strong>{checkDate(check.checked_at)}</strong>
-                <span className="machine-picker-meta">{outcome[check.status].title} · {check.session_id}</span></span>
+              <span><strong>{checkDate(check.checked_at)}</strong><small>{outcome[check.status].title} · {check.session_id}</small></span>
               {check.session_id === sessionId && <Icon name="check"/>}
-            </button>
+            </Button>
           </li>)}
-        </ul>}
-      </div>}
-    </dialog>
-  </>;
+        </ul>
+      </DialogContent>
+    </Dialog>
+  </div>;
 }

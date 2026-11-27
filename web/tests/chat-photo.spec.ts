@@ -179,6 +179,7 @@ test.describe("Фотоосмотр через браузер и реальны�
     await input.setInputFiles(await testImage(page, 320, 240, "image/jpeg"));
     await expect(page.getByAltText("Предпросмотр фото")).toBeVisible();
     await selectVehicle(page, "B418HK98");
+    await page.getByRole("alertdialog").getByRole("button", { name: "Продолжить без отправки" }).click();
     await expect(page.getByAltText("Предпросмотр фото")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Добавить фото", exact: true })).toHaveCount(0);
   });

@@ -14,6 +14,7 @@ export interface Check {
   signal_quality: Quality;
   model_version: string;
   model_conflict?: string;
+  anomaly_title?: string | null;
 }
 
 export interface Vehicle {
@@ -25,7 +26,7 @@ export interface Vehicle {
   engine_model: string;
   category: Category;
   reason: string;
-  latest: Pick<Check, "session_id" | "checked_at" | "status">;
+  latest: Pick<Check, "session_id" | "checked_at" | "status"> | null;
   priority?: Urgency | null;
 }
 
@@ -58,11 +59,12 @@ export interface Evidence {
   text: string;
   bbox?: number[] | null;
   verified?: boolean;
+  fault_code?: string;
   quote?: string;
   quoted_lines?: [number, number];
 }
 
-export const evidenceLabel = (source: Evidence) => source.verified === true ? "Основание" : "Фрагмент для сверки";
+export const evidenceLabel = (source: Evidence) => source.verified === true ? "Подтверждённая цитата" : "Фрагмент для сверки";
 
 export interface Reference {
   source_id?: string;
@@ -127,9 +129,9 @@ export const categoryLabel: Record<Category, string> = {
   normal: "Норма", attention: "Требует внимания", quarantine: "Карантин",
 };
 export const outcome: Record<Status, { title: string; next: string; icon: string }> = {
-  normal: { title: "Норма", next: "Продолжить эксплуатацию в рамках штатных проверок.", icon: "✓" },
-  anomaly: { title: "Обнаружена аномалия", next: "Сверить признаки с руководством и подготовить дефектовку.", icon: "!" },
-  check_failed: { title: "Запись непригодна", next: "Повторить запись и выбрать новую проверку.", icon: "↻" },
+  normal: { title: "По записи отклонений не видно", next: "Продолжайте обычные плановые проверки.", icon: "✓" },
+  anomaly: { title: "Звук отличается от обычного", next: "Проверьте предполагаемый узел по инструкции из руководства. Подтверждённые страницы есть в чате.", icon: "!" },
+  check_failed: { title: "По записи не удалось оценить двигатель", next: "Повторите запись звука на посту проверки. Когда новая запись появится в списке, выберите её по дате и времени.", icon: "↻" },
 };
 export const urgencyLabel: Record<Urgency, string> = { low: "Низкая", medium: "Средняя", high: "Высокая" };
 export const urgencyRecommendation: Record<Urgency, string> = {
@@ -147,23 +149,31 @@ export const ticketStateLabel: Record<TicketState, string> = {
   canceled: "Отменена",
 };
 export const qualityLabel: Record<Quality, string> = {
-  good: "Годная запись",
+  good: "Двигатель хорошо слышен",
   warning: "Запись с помехами",
-  bad: "Непригодная запись",
+  bad: "Запись не подходит для проверки",
 };
+export const qualityHelp: Record<Quality, string> = {
+  good: "Звук можно использовать для проверки.",
+  warning: "Из-за постороннего шума оценка менее надёжна.",
+  bad: "По этому звуку сделать вывод не получилось.",
+};
+export const soundScoreHelp = "Чем выше балл, тем более необычным программа считает звук двигателя.";
 
 const dateFormat = new Intl.DateTimeFormat("ru-RU", {
   day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit",
   timeZone: "Europe/Moscow",
 });
-const decimal = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+const decimal = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 20, minimumFractionDigits: 2 });
+const points = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 export const checkDate = (date: string) => dateFormat.format(new Date(date));
 export const scoreLabel = (value: number | null) => value === null ? "—" : decimal.format(value);
+export const scorePoints = (value: number) => points.format(value * 100);
 export const confidenceMinimum = 0.50;
-export function unusableDiagnosis(diagnosis: Diagnosis) {
+export function unusableDiagnosis(diagnosis: Pick<Check, "status" | "signal_quality" | "confidence" | "model_conflict">) {
   if (diagnosis.model_conflict) return "Ошибка модели";
-  if (diagnosis.status === "check_failed" || diagnosis.signal_quality === "bad") return "Запись непригодна";
-  if (diagnosis.confidence !== null && diagnosis.confidence < confidenceMinimum) return "Уверенность ниже порога";
+  if (diagnosis.status === "check_failed" || diagnosis.signal_quality === "bad") return outcome.check_failed.title;
+  if (diagnosis.confidence !== null && diagnosis.confidence < confidenceMinimum) return "Программа не уверена в результате";
   return null;
 }
 export const dialogPath = (id: string) => "/dialogs/" + encodeURIComponent(id);
@@ -183,13 +193,13 @@ export async function request(profile: Profile, path: string, options: RequestIn
     response = await fetch("/api" + path, { ...options, headers });
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    throw new Error("Связь со стендом прервалась. Повторите запрос.");
+    throw new Error("Связь с сервисом прервалась. Проверьте подключение и попробуйте ещё раз.");
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const detail = typeof body?.detail === "string" ? body.detail : undefined;
     throw new ApiError(response.status, detail || (response.status === 413
-      ? "Выберите снимок размером не больше 5 МиБ." : "Стенд не выполнил запрос. Повторите попытку."));
+      ? "Выберите фото размером до 5 МБ." : "Не удалось выполнить действие. Попробуйте ещё раз."));
   }
   return response;
 }

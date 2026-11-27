@@ -1,61 +1,113 @@
 import { ChatHistory } from "./ChatHistory";
 import { Icon } from "./Icon";
-import { type ClipboardEvent, type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, type ClipboardEvent, type FormEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   api, ApiError, type Check, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
-  confidenceMinimum, type InspectionFinding, inspectionFindings, outcome, post, postPhoto, type PhotoAction, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
+  confidenceMinimum, type InspectionFinding, inspectionFindings, outcome, post, postPhoto, type PhotoAction, type Profile, qualityHelp, qualityLabel, scoreLabel, scorePoints, soundScoreHelp, ticketStateLabel, unusableDiagnosis,
   type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 import { SourcePage } from "./SourcePage";
 import { SourcePreview } from "./SourcePreview";
 import { MachinePicker } from "./MachinePicker";
-import { TicketPreview } from "./TicketPreview";
 import { ChatTurn, ChatWait } from "./ChatTurn";
 import { ChatPhoto } from "./ChatPhoto";
 import { useVoiceInput } from "./useVoiceInput";
-import "./mechanic.css";
+import { ArrowDown } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
+import { Dialog as PhotoPickerDialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import "./chat.css";
 
-type Selection = { vehicleId: string; sessionId: string; nonce: number };
+const TicketPreview = lazy(() => import("./TicketPreview").then(module => ({ default: module.TicketPreview })));
 
-function Verdict({ diagnosis }: { diagnosis: Diagnosis }) {
+type TurnAction = "diagnose" | "messages" | "ticket" | "photo";
+
+type CheckSelection = { vehicleId: string; sessionId: string };
+type Selection = CheckSelection & { nonce: number };
+
+function readQuestionDraft(profile: Profile, vehicleId: string, sessionId: string) {
+  const key = `mechanic-question:${profile}:${vehicleId}:${sessionId}`;
+  let text = "";
+  try { text = sessionStorage.getItem(key) ?? ""; } catch { /* Keep typing available without browser storage. */ }
+  return { key, text };
+}
+
+function nextCheckStep(dialog: Dialog, engine?: string) {
+  const { diagnosis, messages } = dialog;
+  if (!diagnosis || diagnosis.model_conflict) return "";
+  if (unusableDiagnosis(diagnosis)) return outcome.check_failed.next;
+  if (diagnosis.status !== "anomaly") return outcome[diagnosis.status].next;
+  if (dialog.injection_timing_inspection === "pending") return "Зафиксируйте результат проверки меток в диалоге.";
+  if (dialog.injection_timing_inspection === "mismatch" && dialog.ticket) {
+    return "Откройте заявку на регулировку по результатам осмотра.";
+  }
+  if (dialog.ticket && dialog.ticket.state !== "canceled") return "";
+  if (dialog.pending && !dialog.photo_pending) return "Ищем подтверждённые операции в руководствах.";
+
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.kind === "verdict") break;
+    if (message.kind === "photo") continue;
+    const hasOperation = message.evidence?.some(entry => entry.verified === true && entry.fault_code === diagnosis.anomaly_type &&
+      engine && (Array.isArray(entry.engine_scope) ? entry.engine_scope.includes(engine) : entry.engine_scope === engine));
+    if (hasOperation) return outcome.anomaly.next;
+  }
+  return "Передайте ответственному механику запись и описание признака для очной дефектовки.";
+}
+
+function Verdict({ diagnosis, next, actions }: { diagnosis: Diagnosis; next: string; actions?: ReactNode }) {
   const copy = outcome[diagnosis.model_conflict ? "check_failed" : diagnosis.status];
   const unusable = unusableDiagnosis(diagnosis);
-  const [expanded, setExpanded] = useState(false);
-  const metricsId = useId();
-  return <article className={`garage-result garage-result--${diagnosis.model_conflict ? "check_failed" : diagnosis.status}`}>
+  const weakConfidence = !diagnosis.model_conflict && diagnosis.status !== "check_failed" && diagnosis.signal_quality !== "bad"
+    && diagnosis.confidence !== null && diagnosis.confidence < confidenceMinimum;
+  const soundScore = !unusable && diagnosis.anomaly_score !== null ? scorePoints(diagnosis.anomaly_score) : null;
+  const showConfidence = !unusable && diagnosis.status === "anomaly";
+  const confidence = diagnosis.confidence === null ? null : scorePoints(diagnosis.confidence);
+  const showQuality = !diagnosis.model_conflict && diagnosis.signal_quality !== "warning";
+  return <article className="garage-result" data-tone={unusable ? "danger" : diagnosis.status === "normal" ? "success" : "warning"}>
     <div className="garage-result-main">
-      <span className="garage-indicator" aria-hidden="true">{copy.icon}</span>
       <div>
-        <h2>{unusable ?? copy.title}</h2>
-        {!unusable && diagnosis.anomaly_title && <strong>Инженерная гипотеза — {diagnosis.anomaly_title}</strong>}
-        {diagnosis.model_conflict ? <p>{diagnosis.model_conflict}</p>
-          : unusable ? <p>По этой записи нельзя сделать вывод о двигателе или оформить заявку.
-          {diagnosis.confidence !== null && diagnosis.confidence < confidenceMinimum
-            && <> Минимальная уверенность для вывода — {scoreLabel(confidenceMinimum)}.</>}
-        </p>
-          : <p>{diagnosis.description}</p>}
-        {diagnosis.signal_quality === "warning" && <p className="garage-caution">⚠ Запись с помехами</p>}
+        <p className="verdict-recording">Запись {diagnosis.session_id}</p>
+        <h2 id="check-result-title" tabIndex={-1}>{unusable ?? copy.title}</h2>
+        {!unusable && diagnosis.anomaly_title && <strong>Что проверить — {diagnosis.anomaly_title}</strong>}
+        {diagnosis.model_conflict ? <p>{diagnosis.model_conflict}</p> : weakConfidence
+          ? <p>Уверенность ниже {scorePoints(confidenceMinimum)} баллов из 100. Для вывода нужна другая запись.</p>
+          : !unusable && <p>{diagnosis.description}</p>}
+        {!unusable && diagnosis.anomaly_title && <p className="muted check-note">Предположение по звуку. Причину уточнит механик при осмотре.</p>}
+        {diagnosis.signal_quality === "warning" && <p className="garage-caution">Запись с помехами. {qualityHelp.warning}</p>}
       </div>
     </div>
-    {!diagnosis.model_conflict &&
-      <div className="garage-next"><strong>Следующий шаг</strong><p>{unusable ? outcome.check_failed.next : copy.next}</p></div>}
-    <div className="garage-telemetry">
-      <button type="button" className="metrics-toggle" aria-expanded={expanded} aria-controls={metricsId}
-        onClick={() => setExpanded(open => !open)}>
-        <Icon name="down"/>Показатели и качество записи
-      </button>
-      <div id={metricsId} className="metrics-fold" data-open={expanded} inert={!expanded}>
-        <div><dl>
-        <div><dt>Оценка отклонения</dt><dd>{scoreLabel(diagnosis.anomaly_score)}</dd></div>
-        <div><dt>Уверенность модели</dt><dd>{scoreLabel(diagnosis.confidence)} · порог {scoreLabel(confidenceMinimum)}</dd></div>
-        <div><dt>Качество сигнала</dt><dd>{qualityLabel[diagnosis.signal_quality]}</dd></div>
+    {next && <div className="garage-next"><strong>Что делать дальше</strong><p>{next}</p></div>}
+    {actions && <div className="verdict-actions">{actions}</div>}
+    {(showQuality || soundScore !== null || showConfidence) && <dl className="check-explanation">
+      {showQuality && <div><dt>Качество записи</dt><dd><strong>{qualityLabel[diagnosis.signal_quality]}</strong>
+        <p>{qualityHelp[diagnosis.signal_quality]}</p></dd></div>}
+      {soundScore !== null && <div><dt>Отклонение звука</dt>
+        <dd><strong>{soundScore} из 100 баллов</strong>
+          <p>{soundScoreHelp} По этому баллу нельзя определить износ или вероятность поломки.</p></dd></div>}
+      {showConfidence && <div><dt>Уверенность программы</dt>
+        <dd>{confidence === null ? <strong>Программа не передала оценку</strong> : <>
+          <strong>{confidence} из 100 баллов</strong>
+          <p>Насколько программа уверена в оценке записи. Для вывода нужно хотя бы {scorePoints(confidenceMinimum)} баллов.</p>
+        </>}</dd></div>}
+    </dl>}
+    <Collapsible className="garage-telemetry">
+      <CollapsibleTrigger render={<Button variant="ghost" className="metrics-toggle" />}>
+        Технические данные проверки <Icon name="down"/>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <dl>
+        <div><dt>Отклонение звука (от 0 до 1)</dt><dd>{scoreLabel(diagnosis.anomaly_score)}</dd></div>
+        <div><dt>Уверенность программы (от 0 до 1)</dt><dd>{scoreLabel(diagnosis.confidence)}</dd></div>
         <div><dt>Версия модели</dt><dd>{diagnosis.model_version}</dd></div>
         <div><dt>Источник результата</dt><dd>Mock ML · {diagnosis.session_id}</dd></div>
         {!unusable && diagnosis.anomaly_type && <div><dt>Код сигнала</dt><dd>{diagnosis.anomaly_type}</dd></div>}
-      </dl></div>
-      </div>
-    </div>
+        </dl>
+      </CollapsibleContent>
+    </Collapsible>
   </article>;
 }
 
@@ -69,17 +121,22 @@ function clearSourceLocation() {
   return sourceFromLocation();
 }
 
-export function Mechanic({ profile, vehicles, selection }: {
+export function Mechanic({ profile, vehicles, active, selection }: {
   profile: Profile;
   vehicles: Vehicle[];
+  active: boolean;
   selection?: Selection;
 }) {
   const storageKey = "mechanic-dialog:" + profile;
   const [dialog, setDialog] = useState<Dialog>();
   const [vehicleId, setVehicleId] = useState(vehicles[0]?.vehicle_id ?? "");
-  const [sessionId, setSessionId] = useState(vehicles[0]?.latest.session_id ?? "");
+  const [sessionId, setSessionId] = useState(vehicles[0]?.latest?.session_id ?? "");
   const [sessions, setSessions] = useState<Check[]>([]);
-  const [question, setQuestion] = useState("");
+  const [draft, setDraft] = useState(() => readQuestionDraft(profile, vehicleId, sessionId));
+  const question = draft.text;
+  function setQuestion(value: string | ((previous: string) => string)) {
+    setDraft(current => ({ ...current, text: typeof value === "function" ? value(current.text) : value }));
+  }
   const [outgoing, setOutgoing] = useState<string>();
   const [photoEnabled, setPhotoEnabled] = useState(false);
   const [attachment, setAttachment] = useState<{ file: File; id: string }>();
@@ -93,16 +150,55 @@ export function Mechanic({ profile, vehicles, selection }: {
   const [photoRetry, setPhotoRetry] = useState<PhotoAction>();
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
-  const photoPicker = useRef<HTMLDialogElement>(null);
+  const [photoPickerOpen, setPhotoPickerOpen] = useState(false);
+  const [discardPhoto, setDiscardPhoto] = useState<() => void>();
+  const [ticketOpen, setTicketOpen] = useState(false);
+  const [awayFromLatest, setAwayFromLatest] = useState(false);
+  const photoTrigger = useRef<HTMLButtonElement>(null);
+  const ticketTrigger = useRef<HTMLButtonElement>(null);
+  const scrollBeforeSource = useRef({ thread: 0, page: 0 });
   const logPane = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const workspaceTitle = useRef<HTMLHeadingElement>(null);
   const follow = useRef(true);
+  useEffect(() => {
+    if (attachment || resultMode) return;
+    try {
+      if (draft.text) sessionStorage.setItem(draft.key, draft.text);
+      else sessionStorage.removeItem(draft.key);
+    } catch { /* The in-memory draft remains available. */ }
+  }, [attachment, draft, resultMode]);
   useLayoutEffect(() => {
     const pane = logPane.current;
     if (pane && follow.current) pane.scrollTop = pane.scrollHeight;
   }, [dialog?.dialog_id, dialog?.messages.length, dialog?.pending, outgoing]);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!active || !viewport) return;
+    let frame = 0;
+    const keepComposerVisible = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const input = composer.current;
+        const form = input?.form;
+        if (!input || document.activeElement !== input || !form || viewport.scale !== 1) return;
+        const area = form.getBoundingClientRect();
+        const bottom = area.height > viewport.height ? input.getBoundingClientRect().bottom : area.bottom;
+        const overflow = bottom - viewport.offsetTop - viewport.height;
+        if (overflow > 0) window.scrollBy({ top: overflow + 8, behavior: "instant" });
+      });
+    };
+    viewport.addEventListener("resize", keepComposerVisible);
+    return () => {
+      viewport.removeEventListener("resize", keepComposerVisible);
+      cancelAnimationFrame(frame);
+    };
+  }, [active]);
+
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [diagnosisError, setDiagnosisError] = useState("");
+  const [working, setWorking] = useState<TurnAction>();
+  const busy = Boolean(working);
   const [restoring, setRestoring] = useState(!selection && Boolean(sessionStorage.getItem(storageKey)));
   const [linkedSource, setLinkedSource] = useState(sourceFromLocation);
   const turnRequest = useRef<AbortController | null>(null);
@@ -143,7 +239,7 @@ export function Mechanic({ profile, vehicles, selection }: {
     ? evidence.find((item) => item.source_id === linkedSource.sourceId)
     : undefined;
   const locked = restoring || busy || Boolean(reconciling);
-  const canDictate = Boolean(sessionId) && !locked && !dialog?.pending && !source && !attachment && !activeResultMode;
+  const canDictate = active && Boolean(sessionId) && !locked && !dialog?.pending && !source && !attachment && !activeResultMode;
   const voice = useVoiceInput(JSON.stringify([profile, vehicleId, sessionId, dialog?.dialog_id]), canDictate, text => {
     setQuestion(draft => (draft + (draft && !/\s$/.test(draft) ? " " : "") + text).slice(0, 1500));
   });
@@ -168,6 +264,7 @@ export function Mechanic({ profile, vehicles, selection }: {
         }
         setVehicleId(saved.vehicle_id);
         setSessionId(saved.session_id);
+        setDraft(readQuestionDraft(profile, saved.vehicle_id, saved.session_id));
       })
       .catch((failure) => {
         if (controller.signal.aborted) return;
@@ -214,7 +311,20 @@ export function Mechanic({ profile, vehicles, selection }: {
   useLayoutEffect(() => {
     if (!selection || selection.nonce === previousSelection.current) return;
     previousSelection.current = selection.nonce;
-    choose(selection.vehicleId, selection.sessionId);
+    const sameCheck = vehicleId === selection.vehicleId && sessionId === selection.sessionId;
+    if (sameCheck && dialog) {
+      openingSource.current = null;
+      setTicketOpen(false);
+      if (sourceFromLocation().sourceId) setLinkedSource(clearSourceLocation());
+      if (!dialog.diagnosis) void act("diagnose");
+    } else if (!(sameCheck && working === "diagnose")) {
+      beforeContextChange(() => {
+        choose(selection.vehicleId, selection.sessionId);
+        void act("diagnose", { selection });
+      });
+    }
+    const frame = requestAnimationFrame(() => workspaceTitle.current?.focus());
+    return () => cancelAnimationFrame(frame);
   }, [selection]);
 
   useEffect(() => {
@@ -301,10 +411,17 @@ export function Mechanic({ profile, vehicles, selection }: {
     window.addEventListener("popstate", onHistory);
     return () => window.removeEventListener("popstate", onHistory);
   }, []);
-
   useEffect(() => {
-    if (!linkedSource.sourceId && openingSource.current) openingSource.current.focus();
-  }, [linkedSource]);
+    if (active) setLinkedSource(sourceFromLocation());
+  }, [active]);
+
+  useLayoutEffect(() => {
+    if (source || !openingSource.current) return;
+    if (logPane.current) logPane.current.scrollTop = scrollBeforeSource.current.thread;
+    window.scrollTo({ top: scrollBeforeSource.current.page, behavior: "instant" });
+    openingSource.current.focus({ preventScroll: true });
+    openingSource.current = null;
+  }, [source]);
 
   function choose(vid: string, sid: string, force = false) {
     if (!force && vid === vehicleId && sid === sessionId && dialog) return;
@@ -313,6 +430,8 @@ export function Mechanic({ profile, vehicles, selection }: {
     turnRequest.current = null;
     pendingRequest.current?.abort();
     openingSource.current = null;
+    setTicketOpen(false);
+    setAwayFromLatest(false);
     if (vid !== vehicleId) {
       historyRequest.current?.abort();
       setSessions([]);
@@ -330,12 +449,18 @@ export function Mechanic({ profile, vehicles, selection }: {
     setPhotoError("");
     setPhotoStatus("");
     follow.current = true;
-    setQuestion("");
+    setDraft(readQuestionDraft(profile, vid, sid));
     setError("");
-    setBusy(false);
+    setDiagnosisError("");
+    setWorking(undefined);
     setRestoring(false);
     sessionStorage.removeItem(storageKey);
     setLinkedSource(sourceFromLocation().sourceId ? clearSourceLocation() : sourceFromLocation());
+  }
+
+  function beforeContextChange(action: () => void) {
+    if (attachment || (activeResultMode && question.trim())) setDiscardPhoto(() => action);
+    else action();
   }
 
   function acceptPhoto(action: PhotoAction) {
@@ -354,16 +479,21 @@ export function Mechanic({ profile, vehicles, selection }: {
     setPhotoError("");
   }
 
-  async function act(endpoint: "diagnose" | "messages" | "ticket" | "photo",
-                     text?: string, photo?: PhotoAction, retry = false) {
-    if (turnRequest.current || reconciling || (dialog?.pending && !retry) || !vehicleId || !sessionId) return;
+  async function act(endpoint: TurnAction, { text, photo, retry = false, selection }: {
+    text?: string; photo?: PhotoAction; retry?: boolean; selection?: CheckSelection;
+  } = {}) {
+    const target = selection ?? { vehicleId, sessionId };
+    const currentDialog = selection ? undefined : dialog;
+    if (turnRequest.current || (!selection && reconciling) || (currentDialog?.pending && !retry)
+      || !target.vehicleId || !target.sessionId) return;
     if (photo && !canAttach) return;
     voice.cancel();
     const controller = new AbortController();
     const { signal } = controller;
     turnRequest.current = controller;
-    setBusy(true);
+    setWorking(endpoint);
     setError("");
+    if (endpoint === "diagnose") setDiagnosisError("");
     if (photo) {
       setPhotoError("");
       setPhotoRetry(undefined);
@@ -374,12 +504,12 @@ export function Mechanic({ profile, vehicles, selection }: {
     if (endpoint === "messages" && text) {
       setOutgoing(text); setQuestion(""); follow.current = true;
     }
-    let active = dialog;
+    let active = currentDialog;
     let submitted = false;
     try {
       if (!active) {
         active = await api<Dialog>(profile, "/dialogs", {
-          ...post({ vehicle_id: vehicleId, session_id: sessionId }), signal,
+          ...post({ vehicle_id: target.vehicleId, session_id: target.sessionId }), signal,
         });
         if (signal.aborted) return;
         setDialog(active);
@@ -403,7 +533,9 @@ export function Mechanic({ profile, vehicles, selection }: {
         return;
       }
       if (endpoint === "messages" && text) setQuestion(draft => draft || text);
-      setError((failure as Error).message);
+      const message = (failure as Error).message;
+      if (endpoint === "diagnose") setDiagnosisError(message);
+      else setError(message);
       if (failure instanceof ApiError && failure.status === 409 && active) {
         const latest = await api<Dialog>(profile, dialogPath(active.dialog_id), { signal }).catch(() => undefined);
         if (!signal.aborted && latest) setDialog(latest);
@@ -412,7 +544,7 @@ export function Mechanic({ profile, vehicles, selection }: {
       if (turnRequest.current === controller) {
         turnRequest.current = null;
         setOutgoing(undefined);
-        setBusy(false);
+        setWorking(undefined);
         setPhotoStatus("");
       }
     }
@@ -423,23 +555,23 @@ export function Mechanic({ profile, vehicles, selection }: {
     const text = question.trim();
     if (attachment) {
       const inspectionPhotoId = linkNewFrame ? inspection?.confirmed_step?.photo_id : undefined;
-      void act("photo", undefined, { kind: "upload", ...attachment, caption: text, inspectionPhotoId });
+      void act("photo", { photo: { kind: "upload", ...attachment, caption: text, inspectionPhotoId } });
     } else if (activeResultMode && lastPhoto && text) {
-      void act("photo", undefined, { kind: "result", id: lastPhoto, resultId: crypto.randomUUID(), text, finding });
+      void act("photo", { photo: { kind: "result", id: lastPhoto, resultId: crypto.randomUUID(), text, finding } });
     } else if (text) {
-      void act("messages", text);
+      void act("messages", { text });
     }
   }
 
   function pickPhoto() {
-    if (window.matchMedia("(pointer: coarse)").matches) photoPicker.current?.showModal();
+    if (window.matchMedia("(pointer: coarse)").matches) setPhotoPickerOpen(true);
     else photoInput.current?.click();
   }
 
   function selectPhoto(file?: File) {
     if (!file) return;
     if (!["image/jpeg", "image/png"].includes(file.type) || file.size > 5 * 1024**2) {
-      setPhotoError("Выберите JPEG или PNG размером до 5 МиБ.");
+      setPhotoError("Выберите фото в формате JPG или PNG размером до 5 МБ.");
       return;
     }
     setPhotoRetry(undefined);
@@ -462,6 +594,7 @@ export function Mechanic({ profile, vehicles, selection }: {
   function openSource(entry: Evidence, opener: HTMLButtonElement) {
     if (!dialog) return;
     openingSource.current = opener;
+    scrollBeforeSource.current = { thread: logPane.current?.scrollTop ?? 0, page: window.scrollY };
     const anchor = new URLSearchParams({ source: entry.source_id, dialog: dialog.dialog_id });
     window.history.pushState({ mechanicSource: true }, "", "#" + anchor);
     setLinkedSource(sourceFromLocation());
@@ -473,205 +606,274 @@ export function Mechanic({ profile, vehicles, selection }: {
   }
 
   const visibleChecks = sessions.length ? sessions
-    : context ? [context.latest] : [];
+    : context?.latest ? [context.latest] : [];
+  const selectedRecording = visibleChecks.find(check => check.session_id === sessionId);
+  const recordingDetails = sessions.find(check => check.session_id === sessionId);
+  const recordingIssue = recordingDetails && unusableDiagnosis(recordingDetails);
+  const diagnosis = dialog?.diagnosis;
+  const diagnosisIssue = diagnosis && unusableDiagnosis(diagnosis);
+  const visibleTicket = dialog?.ticket && !(dialog.diagnosis && unusableDiagnosis(dialog.diagnosis))
+    && !(dialog.injection_timing_inspection === "match" && dialog.ticket.state === "canceled")
+    ? dialog.ticket : undefined;
+  const openEditor = Boolean(ticketOpen && visibleTicket);
+  const canCreateTicket = dialog && diagnosis?.status === "anomaly" && !diagnosisIssue
+    && !dialog.ticket && !dialog.injection_timing_inspection;
+  const ticketAction = canCreateTicket ? <Button variant="outline" disabled={locked || dialog?.pending}
+    onClick={() => { setTicketOpen(true); void act("ticket"); }}>Создать черновик заявки</Button> : visibleTicket && <div className="ticket-summary">
+      <Badge variant="secondary">{ticketStateLabel[visibleTicket.state]}{visibleTicket.external_id && <> · <strong>{visibleTicket.external_id}</strong></>}</Badge>
+      <Button ref={ticketTrigger} variant="outline" onClick={() => setTicketOpen(true)}>Открыть заявку</Button>
+    </div>;
+  const starter = sessionId && (recordingIssue || diagnosisIssue
+    ? `Какое качество записи ${sessionId}?`
+    : `Что передать механику по ${sessionId}?`);
+
   return <>
-    <section className="garage" hidden={Boolean(source)} aria-label="Диалог диагностики">
-      <div className="conversation-desk">
-      <ChatHistory profile={profile} disabled={locked} currentId={dialog?.dialog_id} version={dialog?.version}
-        start={() => {choose(vehicleId, sessionId, true); composer.current?.focus();}}
-        open={id => {choose(vehicleId, sessionId, true); restore(id);}}/>
-      <header className="thread-heading">
-        <h1>Чат с механиком</h1>
-        <MachinePicker vehicles={vehicles} vehicle={context} vehicleId={vehicleId} sessionId={sessionId}
-          checks={visibleChecks} locked={locked} choose={choose}/>
-      </header>
-      <section className="thread-room" aria-label="Чат с механиком">
-        <div className="thread-scroll" ref={logPane} onScroll={event => {
-          const p = event.currentTarget; follow.current = p.scrollHeight - p.scrollTop - p.clientHeight < 80;
-        }}>
-        <div className="thread-flow" role="log" aria-label="Сообщения диалога">
-          {!outgoing && !dialog?.messages.length && !dialog?.diagnosis && !busy && !restoring &&
-            <div className="thread-welcome"><div className="welcome-signal" aria-hidden="true"><i/><i/><i/><i/><i/></div><span className="chat-mark" aria-hidden="true"><img className="mechanic-mark" src="/mechanic-mark.png" alt=""/></span>
-              <h2>Что проверяем?</h2><p>Спросите о двигателе или получите результат акустической диагностики выбранной записи.</p>
-              <div className="chat-starters">{["Как проверить зазор клапанов?", "Какая рабочая температура охлаждающей жидкости?"].map(prompt =>
-                <button key={prompt} onClick={() => { setQuestion(prompt); composer.current?.focus(); }}>{prompt}<Icon name="diagonal"/></button>)}</div>
-            </div>}
-          {dialog?.diagnosis && <Verdict diagnosis={dialog.diagnosis}/>}
-          {dialog?.messages.filter((message) => message.kind !== "verdict" || !dialog.diagnosis)
-            .map((message, index) => <ChatTurn user={message.role === "user"} animate={index >= dialog.messages.length - 2} key={dialog.dialog_id + ":" + index}>
-              {message.role === "user" && message.photo_added_at && message.photo_id &&
-                <ChatPhoto profile={profile} dialogId={dialog.dialog_id} id={message.photo_id}
-                  addedAt={message.photo_added_at} checkedAt={message.photo_audio_checked_at}
-                  number={photoNumbers.get(message.photo_id)} enabled={photoEnabled}/>}
-              {message.photo_result_id ? <small>
-                <span>{photoResultLabels.get(message.photo_result_id)}</span>
-                {message.photo_finding && <><br/>{inspectionFindings[message.photo_finding]}</>}
-              </small> : message.photo_finding && message.photo_finding !== "unclear" &&
-                <small>{inspectionFindings[message.photo_finding]}</small>}
-              <p>{message.text}</p>
-              {message.injection_timing_prompt && dialog.injection_timing_inspection === "pending" &&
-                <div className="chat-photo-actions">
-                  {["Метки совпали", "Метки не совпали"].map(result =>
-                    <button key={result} type="button" disabled={locked || dialog.pending}
-                      onClick={() => void act("messages", result)}>{result}</button>)}
-                </div>}
-              {canAttach && message.role === "assistant" && message.photo_stage === "confirm_candidate" &&
-                (message.photo_id !== lastPhoto ? <small>Осмотр продолжен по новому фото</small> :
-                  !photoDecision && <div className="chat-photo-actions">
-                    <p id={photoConfirmationHintId}>
-                      Подтверждение относится к двигателю {context?.engine_model} машины {dialog.vehicle_id}. Чтобы переснять, нажмите «Добавить фото».
-                    </p>
-                    <button type="button" disabled={locked || dialog.pending} aria-describedby={photoConfirmationHintId}
-                      onClick={() => void act("photo", undefined, { kind: "decision", id: lastPhoto!, decision: "confirmed" })}>Подтвердить насос</button>
-                    <button type="button" disabled={locked || dialog.pending}
-                      onClick={() => void act("photo", undefined, { kind: "decision", id: lastPhoto!, decision: "rejected" })}>Другой узел</button>
-                  </div>)}
-              {canAttach && message.photo_id === lastPhoto && message.photo_stage &&
-                ["dark_or_blurry", "too_wide", "context_missing", "other", "no_visible_trace", "rejected"].includes(message.photo_stage) &&
-                <div className="chat-photo-actions"><button type="button" disabled={locked || dialog.pending}
-                  onClick={pickPhoto}>Добавить новое фото</button></div>}
-              {(message.evidence ?? []).map((entry) =>
-                <button type="button" className="garage-source" key={entry.source_id}
-                  onClick={(event) => openSource(entry, event.currentTarget)}>
-                  {(entry.verified || entry.quote) && <SourcePreview key={`${profile}-${dialog.dialog_id}-${entry.source_id}`}
-                    profile={profile} dialogId={dialog.dialog_id} source={entry}/>}
-                  <span>{evidenceLabel(entry)}</span>
-                  <strong>{entry.manual} · PDF {entry.pdf_page}</strong>
-                  <small>{entry.quote || entry.text}</small>
-                </button>)}
-            </ChatTurn>)}
-          {outgoing && <ChatTurn user animate key="outgoing"><p>{outgoing}</p></ChatTurn>}
-          {(restoring || busy || dialog?.pending || reconciling) && !photoRetry &&
-            <ChatWait label={reconciling ? "Проверяю, сохранилось ли действие" : photoStatus ||
-              (restoring ? "Восстанавливаю диалог" : outgoing || dialog?.pending ? "Ищу в руководствах" : "Выполняю запрос")}/>}
-          {error && <p className="garage-error" role="alert">{error}</p>}
-          {dialog?.diagnosis?.status === "anomaly" && !unusableDiagnosis(dialog.diagnosis) && !dialog.ticket &&
-            !dialog.injection_timing_inspection &&
-            <button className="garage-ticket-action" disabled={locked || dialog.pending} onClick={() => void act("ticket")}>Создать заявку</button>}
-        </div>
-        </div>
-        <div className="thread-footer">
-          <form className="thread-composer" onSubmit={ask} onPaste={pastePhoto}>
-            {canAttach && <>
-              <input ref={photoInput} type="file" accept="image/jpeg,image/png" aria-label="Файл для фотоосмотра" hidden
-                onChange={event => { selectPhoto(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }}/>
-              <input ref={cameraInput} type="file" accept="image/jpeg,image/png" capture="environment" aria-label="Камера" hidden
-                onChange={event => { selectPhoto(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }}/>
-              <dialog ref={photoPicker} className="chat-photo-modal chat-photo-picker" aria-label="Добавить фото">
-                <div className="chat-photo-picker-heading">
-                  <h2>Добавить фото</h2>
-                  <button type="button" aria-label="Отмена" onClick={() => photoPicker.current?.close()}>
-                    <Icon name="close"/>
-                  </button>
-                </div>
-                <button type="button" className="chat-photo-choice"
-                  onClick={() => { photoPicker.current?.close(); cameraInput.current?.click(); }}>
-                  <Icon name="camera"/>Снять фото
-                </button>
-                <button type="button" className="chat-photo-choice"
-                  onClick={() => { photoPicker.current?.close(); photoInput.current?.click(); }}>
-                  <Icon name="photo"/>Выбрать из галереи
-                </button>
-              </dialog>
-            </>}
-            {attachment && <div className="chat-photo-draft">
-              {previewUrl && <img src={previewUrl} alt="Предпросмотр фото"/>}
-              <strong>Фотоосмотр водяного насоса</strong>
-              {inspection?.confirmed_step && <label>
-                <input type="checkbox" checked={linkNewFrame} disabled={locked || dialog?.pending}
-                  onChange={event => {
-                    setLinkNewFrame(event.target.checked);
-                    setAttachment({ ...attachment, id: crypto.randomUUID() });
-                    setPhotoRetry(undefined);
-                  }}/>
-                Это тот же насос
-              </label>}
-              <button type="button" className="chat-photo-remove" aria-label="Убрать" title="Убрать фото"
-                disabled={locked || dialog?.pending} onClick={() => {
-                  setAttachment(undefined); setLinkNewFrame(false); setPhotoError(""); setPhotoRetry(undefined);
-                  composer.current?.focus();
-                }}><Icon name="close"/></button>
-            </div>}
-            {resultAvailable && !attachment && <label className="chat-photo-result">
-              <input type="checkbox" checked={activeResultMode} disabled={locked || dialog?.pending}
-                onChange={event => {
-                  setResultMode(event.target.checked);
-                  if (!event.target.checked) { setFinding("unclear"); setPhotoRetry(undefined); }
-                  composer.current?.focus();
-                }}/>
-              Результат осмотра
-            </label>}
-            {activeResultMode && <label className="chat-photo-result">
-              Что подтверждено
-              <select value={finding} disabled={locked || dialog?.pending} onChange={event => {
-                setFinding(event.target.value as InspectionFinding);
-                setPhotoRetry(undefined);
-              }}>
-                {Object.entries(inspectionFindings).map(([value, label]) =>
-                  <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>}
-            <textarea id="question" ref={composer} rows={2}
-              aria-label={attachment ? "Заметка к снимку" : activeResultMode ? "Результат осмотра" : "Вопрос механику"}
-              maxLength={attachment || activeResultMode ? 1000 : 1500}
-              placeholder={attachment ? "Что видно или где сделан снимок…" :
-                activeResultMode ? "Что вы увидели или измерили?" : "Спросите о двигателе…"} value={question}
-              onChange={e => {
-                setQuestion(e.target.value);
-                if (attachment) setAttachment({ ...attachment, id: crypto.randomUUID() });
-                if (attachment || activeResultMode) setPhotoRetry(undefined);
-              }} disabled={restoring || Boolean((attachment || activeResultMode) && locked)}
-              onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault(); if (!locked && !dialog?.pending) e.currentTarget.form?.requestSubmit();
-              } }}/>
-            <div className="composer-tools">
-              <div className="composer-secondary">
-                {canAttach && <button type="button" className="chat-attach" data-attached={Boolean(attachment)}
-                  aria-label={attachment ? "Заменить фото" : "Добавить фото"}
-                  title={attachment ? "Заменить фото" : "Добавить фото или вставить снимок в поле сообщения"}
-                  disabled={locked || dialog?.pending} onClick={pickPhoto}>
-                  <Icon name="attachment"/>
-                </button>}
-                <button type="button" className="diagnose-shortcut" aria-label="Проверить звук двигателя"
-                  title="Показать результат проверки выбранной записи двигателя"
-                  disabled={locked || dialog?.pending || !sessionId} onClick={() => { follow.current = true; void act("diagnose"); }}>
-                  <Icon name="pulse"/><span>Проверить звук<span className="diagnose-shortcut-detail"> двигателя</span></span>
-                </button>
-              </div>
-              <div className="composer-send-tools">
-                {voice.supported && !attachment && !activeResultMode && <button
-                  type="button" className="chat-voice" data-active={voiceActive || undefined}
-                  aria-label={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
-                  title={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
-                  disabled={!canDictate || voice.phase === "stopping"} onClick={voice.toggle}>
-                  <Icon name={voiceActive ? "stop" : "mic"}/>
-                </button>}
-                <button type="submit" className="chat-send"
-                  title={attachment ? "Отправить на фотоосмотр" : "Отправить"}
-                  aria-label={attachment ? "Отправить на фотоосмотр" : "Отправить"}
-                  disabled={locked || dialog?.pending || (!attachment && !question.trim()) || !sessionId}>
-                  <Icon name="send"/>
-                </button>
-              </div>
-            </div>
-            {voiceStatus && <p className="chat-voice-status" data-error={Boolean(voice.error)} role="status">{voiceStatus}</p>}
-            {photoError && <p className="garage-error" role="alert">{photoError}</p>}
-            {photoRetry && <button type="button" className="chat-photo-add" disabled={locked}
-              onClick={() => void act("photo", undefined, photoRetry, true)}>Повторить фотоход</button>}
-          </form>
-        </div>
-      </section>
+    <section className="garage" hidden={Boolean(source) || openEditor} aria-label="Диалог диагностики">
+      <div className="workspace-heading">
+        <h1 ref={workspaceTitle} tabIndex={-1}>Диагностика</h1>
       </div>
-      {dialog?.ticket && !(dialog.diagnosis && unusableDiagnosis(dialog.diagnosis))
-        && !(dialog.injection_timing_inspection === "match" && dialog.ticket.state === "canceled")
-        && <TicketPreview key={`${dialog.ticket.id}:${dialog.ticket.version}`} profile={profile}
-        dialogId={dialog.dialog_id} dialogVersion={dialog.version} warning={dialog.diagnosis?.signal_quality === "warning"}
-        confirmationDisabled={locked || Boolean(dialog.pending) || dialog.diagnosis?.status !== "anomaly"
-          || Boolean(dialog.injection_timing_inspection && dialog.injection_timing_inspection !== "mismatch")
-          || Boolean(unusableDiagnosis(dialog.diagnosis))}
-        ticket={dialog.ticket} evidence={evidence} openSource={openSource} onRefresh={() => void act("ticket")}
-        onChange={(ticket) => setDialog((current) => current?.dialog_id === dialog.dialog_id ? { ...current, ticket } : current)}/>}
+      <div className="conversation-desk">
+        <section className="diagnostic-context" aria-labelledby="context-title">
+          <div className="diagnostic-controls">
+            <h2 id="context-title">Проверка двигателя</h2>
+            <MachinePicker vehicles={vehicles} vehicle={context} vehicleId={vehicleId} sessionId={sessionId}
+              checks={visibleChecks} locked={locked} choose={(vid, sid) => beforeContextChange(() => choose(vid, sid))}/>
+          </div>
+          <div className="diagnostic-outcome">
+            {!sessionId && <p className="muted">{vehicleId ? "Для этой машины пока нет записей." : "В парке пока нет машин для проверки."}</p>}
+            <div aria-live="polite">
+              {dialog && diagnosis ? <Verdict diagnosis={diagnosis} next={nextCheckStep(dialog, context?.engine_model)} actions={ticketAction}/> :
+                sessionId && <div className="recording-summary" role="status" aria-label="Выбранная аудиозапись">
+                  <div className="recording-summary-header">
+                    <strong>Запись {sessionId}</strong>
+                    {selectedRecording && <Badge variant="secondary" data-outcome={recordingIssue ? "check_failed" : selectedRecording.status}>
+                      {recordingIssue || outcome[selectedRecording.status].title}
+                    </Badge>}
+                  </div>
+                  {recordingDetails && <>
+                    {!recordingIssue && recordingDetails.status === "anomaly" && recordingDetails.anomaly_title &&
+                      <p className="recording-hypothesis">Что проверить — {recordingDetails.anomaly_title}</p>}
+                    <p>{qualityLabel[recordingDetails.signal_quality]}. {qualityHelp[recordingDetails.signal_quality]}</p>
+                  </>}
+                </div>}
+            </div>
+            {!diagnosis && diagnosisError && <p className="garage-error" role="alert">{diagnosisError}</p>}
+            {!diagnosis && sessionId && <Button className="diagnose-shortcut" disabled={locked || dialog?.pending}
+              onClick={() => void act("diagnose")}>
+              {working === "diagnose" ? "Загружаем результат…" : diagnosisError ? "Повторить загрузку результата" : "Показать результат проверки"}
+            </Button>}
+            {!diagnosis && ticketAction}
+          </div>
+        </section>
+        <ChatHistory profile={profile} disabled={locked} currentId={dialog?.dialog_id} version={dialog?.version}
+          start={() => beforeContextChange(() => { choose(vehicleId, sessionId, true); composer.current?.focus(); })}
+          open={id => beforeContextChange(() => { choose(vehicleId, sessionId, true); restore(id); })}/>
+        <section className="thread-room" aria-labelledby="chat-heading">
+          <div className="thread-heading">
+            <h2 id="chat-heading">Помощник по руководствам</h2>
+            {sessionId && <p>Запись {sessionId} · {context?.engine_model || vehicleId}</p>}
+          </div>
+          <div className="thread-scroll" ref={logPane} tabIndex={0} role="region" aria-label="История сообщений" onScroll={event => {
+            const p = event.currentTarget;
+            follow.current = p.scrollHeight - p.scrollTop - p.clientHeight < 80;
+            setAwayFromLatest(!follow.current);
+          }}>
+            <div className="thread-flow" role="log" aria-label="Сообщения диалога">
+              {starter && !question && !attachment && !activeResultMode && !outgoing &&
+                !dialog?.messages.some(message => message.kind !== "verdict") && !locked && !dialog?.pending &&
+                <Button variant="outline" className="chat-starter"
+                  onClick={() => { setQuestion(draft => draft || starter); composer.current?.focus(); }}>
+                  {starter}<Icon name="right"/>
+                </Button>}
+              {dialog?.messages.map((message, index) => message.kind === "verdict" && diagnosis
+                ? <div key={dialog.dialog_id + ":" + index} className="thread-result">
+                    <p>{diagnosisIssue ?? outcome[diagnosis.status].title}</p>
+                    <Button variant="link" onClick={() => document.getElementById("check-result-title")?.focus()}>К результату проверки</Button>
+                  </div>
+                : <ChatTurn user={message.role === "user"} animate={index >= dialog.messages.length - 2} key={dialog.dialog_id + ":" + index}>
+                  {message.role === "user" && message.photo_added_at && message.photo_id &&
+                    <ChatPhoto profile={profile} dialogId={dialog.dialog_id} id={message.photo_id}
+                      addedAt={message.photo_added_at} checkedAt={message.photo_audio_checked_at}
+                      number={photoNumbers.get(message.photo_id)} enabled={photoEnabled}/>}
+                  {message.photo_result_id ? <small>
+                    <span>{photoResultLabels.get(message.photo_result_id)}</span>
+                    {message.photo_finding && <><br/>{inspectionFindings[message.photo_finding]}</>}
+                  </small> : message.photo_finding && message.photo_finding !== "unclear" &&
+                    <small>{inspectionFindings[message.photo_finding]}</small>}
+                  <p>{message.text}</p>
+                  {message.injection_timing_prompt && dialog.injection_timing_inspection === "pending" &&
+                    <div className="chat-photo-actions">
+                      {["Метки совпали", "Метки не совпали"].map(result =>
+                        <Button variant="outline" key={result} type="button" disabled={locked || dialog.pending}
+                          onClick={() => void act("messages", { text: result })}>{result}</Button>)}
+                    </div>}
+                  {canAttach && message.role === "assistant" && message.photo_stage === "confirm_candidate" &&
+                    (message.photo_id !== lastPhoto ? <small>Осмотр продолжен по новому фото</small> :
+                      !photoDecision && <div className="chat-photo-actions">
+                        <p id={photoConfirmationHintId}>
+                          Подтверждение относится к двигателю {context?.engine_model} машины {dialog.vehicle_id}. Чтобы переснять, нажмите «Добавить фото».
+                        </p>
+                        <Button type="button" disabled={locked || dialog.pending} aria-describedby={photoConfirmationHintId}
+                          onClick={() => void act("photo", { photo: { kind: "decision", id: lastPhoto!, decision: "confirmed" } })}>Подтвердить насос</Button>
+                        <Button variant="outline" type="button" disabled={locked || dialog.pending}
+                          onClick={() => void act("photo", { photo: { kind: "decision", id: lastPhoto!, decision: "rejected" } })}>Другой узел</Button>
+                      </div>)}
+                  {canAttach && message.photo_id === lastPhoto && message.photo_stage &&
+                    ["dark_or_blurry", "too_wide", "context_missing", "other", "no_visible_trace", "rejected"].includes(message.photo_stage) &&
+                    <div className="chat-photo-actions"><Button variant="outline" type="button" disabled={locked || dialog.pending}
+                      onClick={pickPhoto}>Добавить новое фото</Button></div>}
+                  {(message.evidence ?? []).map((entry) =>
+                    <Button type="button" variant="outline" className="garage-source" data-verified={entry.verified === true} key={entry.source_id}
+                      onClick={(event) => openSource(entry, event.currentTarget)}>
+                      {(entry.verified || entry.quote) && <SourcePreview key={`${profile}-${dialog.dialog_id}-${entry.source_id}`}
+                        profile={profile} dialogId={dialog.dialog_id} source={entry}/>}
+                      <span>{evidenceLabel(entry)}</span>
+                      <strong>{entry.manual} · PDF {entry.pdf_page}</strong>
+                      <span className="source-open-label">Открыть страницу <Icon name="right"/></span>
+                      <small>{entry.quote || entry.text}</small>
+                    </Button>)}
+                </ChatTurn>)}
+              {outgoing && <ChatTurn user animate key="outgoing"><p>{outgoing}</p></ChatTurn>}
+              {(restoring || (busy && working !== "diagnose") || dialog?.pending || reconciling) && !photoRetry &&
+                <ChatWait label={reconciling ? "Проверяю, сохранилось ли действие" : photoStatus ||
+                  (restoring ? "Открываю сохранённый чат" : outgoing || dialog?.pending ? "Ищу ответ в руководствах" : "Сохраняю изменения")}/>}
+              {error && <p className="garage-error" role="alert">{error}</p>}
+            </div>
+          </div>
+          <div className="thread-footer">
+            {awayFromLatest && <Button className="latest-message" variant="outline" onClick={() => {
+              const pane = logPane.current;
+              if (pane) pane.scrollTop = pane.scrollHeight;
+              follow.current = true;
+              setAwayFromLatest(false);
+            }}><ArrowDown />К последнему сообщению</Button>}
+            <form className="thread-composer" onSubmit={ask} onPaste={pastePhoto}>
+              {canAttach && <>
+                <input ref={photoInput} type="file" accept="image/jpeg,image/png" aria-label="Файл для фотоосмотра" hidden
+                  onChange={event => { selectPhoto(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }}/>
+                <input ref={cameraInput} type="file" accept="image/jpeg,image/png" capture="environment" aria-label="Камера" hidden
+                  onChange={event => { selectPhoto(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }}/>
+                <PhotoPickerDialog open={photoPickerOpen} onOpenChange={setPhotoPickerOpen}>
+                  <DialogContent className="photo-picker" finalFocus={photoTrigger}>
+                    <DialogTitle>Добавить фото</DialogTitle>
+                    <DialogDescription>Снимите водяной насос и участок под ним. Можно выбрать готовое фото JPG или PNG размером до 5 МБ.</DialogDescription>
+                    <Button variant="outline" onClick={() => { setPhotoPickerOpen(false); cameraInput.current?.click(); }}>
+                      <Icon name="camera"/>Снять фото
+                    </Button>
+                    <Button variant="outline" onClick={() => { setPhotoPickerOpen(false); photoInput.current?.click(); }}>
+                      <Icon name="photo"/>Выбрать из галереи
+                    </Button>
+                  </DialogContent>
+                </PhotoPickerDialog>
+              </>}
+              {attachment && <div className="chat-photo-draft">
+                {previewUrl && <img src={previewUrl} alt="Предпросмотр фото"/>}
+                <strong>Фотоосмотр водяного насоса</strong>
+                {inspection?.confirmed_step && <label>
+                  <input type="checkbox" checked={linkNewFrame} disabled={locked || dialog?.pending}
+                    onChange={event => {
+                      setLinkNewFrame(event.target.checked);
+                      setAttachment({ ...attachment, id: crypto.randomUUID() });
+                      setPhotoRetry(undefined);
+                    }}/>
+                  Это тот же насос
+                </label>}
+                <Button variant="ghost" size="icon" type="button" className="chat-photo-remove" aria-label="Убрать" title="Убрать фото"
+                  disabled={locked || dialog?.pending} onClick={() => {
+                    setAttachment(undefined); setLinkNewFrame(false); setPhotoError(""); setPhotoRetry(undefined);
+                    composer.current?.focus();
+                  }}><Icon name="close"/></Button>
+              </div>}
+              {resultAvailable && !attachment && <label className="chat-photo-result">
+                <input type="checkbox" checked={activeResultMode} disabled={locked || dialog?.pending}
+                  onChange={event => {
+                    setResultMode(event.target.checked);
+                    if (!event.target.checked) { setFinding("unclear"); setPhotoRetry(undefined); }
+                    composer.current?.focus();
+                  }}/>
+                Результат осмотра
+              </label>}
+              {activeResultMode && <label className="chat-photo-result">
+                Что подтверждено
+                <select className="native-select" value={finding} disabled={locked || dialog?.pending} onChange={event => {
+                  setFinding(event.target.value as InspectionFinding);
+                  setPhotoRetry(undefined);
+                }}>
+                  {Object.entries(inspectionFindings).map(([value, label]) =>
+                    <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>}
+              <label className="composer-label" htmlFor="question">{attachment ? "Заметка к снимку" : activeResultMode ? "Результат осмотра" : "Вопрос механику"}</label>
+              <Textarea id="question" ref={composer} rows={2}
+                aria-label={attachment ? "Заметка к снимку" : activeResultMode ? "Результат осмотра" : "Вопрос механику"}
+                maxLength={attachment || activeResultMode ? 1000 : 1500}
+                placeholder={attachment ? "Что видно или где сделан снимок…" :
+                  activeResultMode ? "Что вы увидели или измерили?" : "Спросите о двигателе…"} value={question}
+                onChange={e => {
+                  setQuestion(e.target.value);
+                  if (attachment) setAttachment({ ...attachment, id: crypto.randomUUID() });
+                  if (attachment || activeResultMode) setPhotoRetry(undefined);
+                }} disabled={restoring || Boolean((attachment || activeResultMode) && locked)}
+                onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault(); if (!locked && !dialog?.pending) e.currentTarget.form?.requestSubmit();
+                } }}/>
+              <div className="composer-tools">
+                <div className="composer-secondary">
+                  {canAttach && <Button ref={photoTrigger} variant="ghost" size="icon" type="button" className="chat-attach" data-attached={Boolean(attachment)}
+                    aria-label={attachment ? "Заменить фото" : "Добавить фото"}
+                    title={attachment ? "Заменить фото" : "Добавить фото или вставить снимок в поле сообщения"}
+                    disabled={locked || dialog?.pending} onClick={pickPhoto}>
+                    <Icon name="attachment"/><span>{attachment ? "Заменить фото" : "Добавить фото"}</span>
+                  </Button>}
+
+                </div>
+                <div className="composer-send-tools">
+                  {voice.supported && !attachment && !activeResultMode && <Button variant="ghost" size="icon"
+                    type="button" className="chat-voice" data-active={voiceActive || undefined}
+                    aria-label={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
+                    title={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
+                    disabled={!canDictate || voice.phase === "stopping"} onClick={voice.toggle}>
+                    <Icon name={voiceActive ? "stop" : "mic"}/><span>{voiceActive ? "Остановить" : "Диктовка"}</span>
+                  </Button>}
+                  <Button type="submit" className="chat-send"
+                    title={attachment ? "Отправить на фотоосмотр" : "Отправить"}
+                    aria-label={attachment ? "Отправить на фотоосмотр" : "Отправить"}
+                    disabled={locked || dialog?.pending || (!attachment && !question.trim()) || !sessionId}>
+                    <Icon name="send"/><span>{attachment ? "Отправить фото" : activeResultMode ? "Сохранить" : "Отправить"}</span>
+                  </Button>
+                </div>
+              </div>
+              {voiceStatus && <p className="chat-voice-status" data-error={Boolean(voice.error)} role="status">{voiceStatus}</p>}
+              {photoError && <p className="garage-error" role="alert">{photoError}</p>}
+              {photoRetry && <Button variant="outline" type="button" className="chat-photo-add" disabled={locked}
+                onClick={() => void act("photo", { photo: photoRetry, retry: true })}>Повторить действие</Button>}
+            </form>
+          </div>
+        </section>
+      </div>
     </section>
-    {source && dialog && <SourcePage profile={profile} dialogId={dialog.dialog_id} source={source} back={closeSource}/>}
+    {dialog && visibleTicket && <div hidden={Boolean(source) || !openEditor}>
+      <Suspense fallback={<p role="status">Открываем заявку…</p>}>
+        <TicketPreview key={dialog.dialog_id + ":" + visibleTicket.id} profile={profile} visible={openEditor && !source}
+          close={() => { setTicketOpen(false); requestAnimationFrame(() => ticketTrigger.current?.focus()); }}
+          dialogId={dialog.dialog_id} dialogVersion={dialog.version} warning={dialog.diagnosis?.signal_quality === "warning"}
+          confirmationDisabled={locked || Boolean(dialog.pending) || dialog.diagnosis?.status !== "anomaly"
+            || Boolean(dialog.injection_timing_inspection && dialog.injection_timing_inspection !== "mismatch")
+            || Boolean(unusableDiagnosis(dialog.diagnosis))}
+          ticket={visibleTicket} evidence={evidence} openSource={openSource} onRefresh={() => void act("ticket")}
+          onChange={ticket => setDialog(current => current?.dialog_id === dialog.dialog_id ? { ...current, ticket } : current)}/>
+      </Suspense>
+    </div>}
+    {source && dialog && <SourcePage key={dialog.dialog_id + ":" + source.source_id} profile={profile} dialogId={dialog.dialog_id} source={source} back={closeSource}/>}
+    <AlertDialog open={active && Boolean(discardPhoto)} onOpenChange={open => { if (!open) setDiscardPhoto(undefined); }}>
+      <AlertDialogContent>
+        <AlertDialogTitle>Продолжить без отправки фотоосмотра?</AlertDialogTitle>
+        <AlertDialogDescription>Вы начали фотоосмотр. Можно вернуться и отправить его или перейти дальше без снимка и заметки.</AlertDialogDescription>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Вернуться к фотоосмотру</AlertDialogCancel>
+          <Button variant="destructive" onClick={() => { discardPhoto?.(); setDiscardPhoto(undefined); }}>Продолжить без отправки</Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </>;
 }

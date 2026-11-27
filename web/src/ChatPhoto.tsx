@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useEffect, useRef, useState } from "react";
 import { checkDate, photoPath, request, type Profile } from "./api";
 
@@ -6,10 +8,12 @@ export function ChatPhoto({ profile, dialogId, id, number, addedAt, checkedAt, e
 }) {
   const container = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
-  const preview = useRef<HTMLDialogElement>(null);
+  const [attempt, setAttempt] = useState(0);
   const [url, setUrl] = useState("");
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    setUrl("");
+    setFailed(false);
     if (!enabled || !container.current) return;
     const controller = new AbortController();
     let objectUrl = "";
@@ -31,17 +35,21 @@ export function ChatPhoto({ profile, dialogId, id, number, addedAt, checkedAt, e
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [profile, dialogId, id, enabled]);
+  }, [profile, dialogId, id, enabled, attempt]);
   return <div className="chat-photo" ref={container}>
-    {enabled && url ? <>
-      <button type="button" ref={opener} className="chat-photo-open" aria-label="Увеличить снимок"
-        onClick={() => preview.current?.showModal()}><img src={url} alt="Снимок для осмотра" /></button>
-      <dialog ref={preview} className="chat-photo-modal" aria-label="Снимок для осмотра"
-        onClose={() => opener.current?.focus()}>
+    {enabled && url ? <Dialog>
+      <DialogTrigger className="chat-photo-open" ref={opener} aria-label="Увеличить снимок">
+        <img src={url} alt="Снимок для осмотра" onError={() => { setUrl(""); setFailed(true); }}/>
+      </DialogTrigger>
+      <DialogContent className="photo-dialog sm:max-w-2xl" finalFocus={opener}>
+        <DialogTitle>Снимок для осмотра</DialogTitle>
+        <DialogDescription>{number !== undefined && "Кадр №" + number + " · "}{checkDate(addedAt)}</DialogDescription>
         <img src={url} alt="Снимок для осмотра"/>
-        <button type="button" onClick={() => preview.current?.close()}>Закрыть</button>
-      </dialog>
-    </> : <small>{!enabled ? "Фотоосмотр выключен" : failed ? "Снимок недоступен" : "Загружаю снимок"}</small>}
+      </DialogContent>
+    </Dialog> : failed && enabled ? <div>
+      <small>Снимок недоступен.</small>{" "}
+      <Button variant="link" onClick={() => setAttempt(value => value + 1)}>Повторить загрузку</Button>
+    </div> : <small>{!enabled ? "Фотоосмотр выключен" : "Загружаю снимок"}</small>}
     <small>{number !== undefined && `Кадр №${number} · `}Фото добавлено {checkDate(addedAt)}</small>
     {checkedAt && <small>Аудиопроверка {checkDate(checkedAt)}</small>}
   </div>;

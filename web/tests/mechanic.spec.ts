@@ -33,7 +33,8 @@ const draft = {
 };
 
 async function stubService(page: Page, sourceEvidence = evidence,
-                           diagnosisResult: typeof diagnosis & { model_conflict?: string } = diagnosis) {
+                           diagnosisResult: typeof diagnosis & { model_conflict?: string } = diagnosis,
+                           { ticketConflict = false } = {}) {
   const diagnosisRequests: unknown[] = [];
   const confirmations: unknown[] = [];
   const patchRequests: unknown[] = [];
@@ -89,6 +90,11 @@ async function stubService(page: Page, sourceEvidence = evidence,
     if (path === base + "/ticket" && method === "PATCH") {
       patchRequests.push(request.postDataJSON());
       if (!ticket) return route.fulfill({ status: 404 });
+      if (ticketConflict) {
+        ticketConflict = false;
+        ticket = { ...ticket, conclusion: "Заключение из другого окна", version: ticket.version + 1 };
+        return route.fulfill({ status: 409, json: { detail: "Версия изменилась" } });
+      }
       ticket = { ...ticket, ...request.postDataJSON(), version: ticket.version + 1 };
       return route.fulfill({ json: ticket });
     }
@@ -239,10 +245,15 @@ test("на телефоне находит машину и выбирает ну
   const picker = page.getByRole("dialog", { name: "Выбрать машину" });
   await page.getByRole("button", { name: /Сменить машину: B418HK98/ }).click();
   await expect(picker.getByRole("button", { name: /B418HK98/ })).toHaveAttribute("aria-current", "true");
-  await expect(picker).toHaveCSS("width", "360px");
+  await expect(picker).toBeInViewport({ ratio: 1 });
   const search = picker.getByRole("searchbox", { name: "Поиск машины" });
+  await search.fill("В418НК 98");
+  await expect(picker.getByRole("listitem")).toHaveCount(1);
+  await expect(picker.getByRole("button", { name: /B418HK98/ }).locator(".vehicle-plate-region")).toHaveText("98RUS");
   await search.fill("не найдено");
-  await expect(picker.getByRole("status")).toHaveText("Машины не найдены");
+  await expect(picker.getByRole("status")).toHaveText("По этому запросу машины не найдены.");
+  await picker.getByRole("button", { name: "Показать все машины" }).click();
+  await expect(search).toHaveValue("");
   await search.fill("г 204");
   await expect(picker.getByRole("listitem")).toHaveCount(1);
   await picker.getByRole("button", { name: /A200BC98.*ЯМЗ-536/ }).click();
@@ -252,10 +263,17 @@ test("на телефоне находит машину и выбирает ну
   await page.getByRole("button", { name: /^Дата проверки/ }).click();
   const checkPicker = page.getByRole("dialog", { name: "Выбрать проверку" });
   await expect(checkPicker.getByRole("button", { name: /S-0010/ })).toHaveAttribute("aria-current", "true");
+  await expect(checkPicker.locator(".vehicle-plate-frame")).toBeVisible();
+  await expect(checkPicker.getByText("Для другой записи откроется новый чат.", { exact: false })).toBeVisible();
   await checkPicker.getByRole("button", { name: /S-0007/ }).click();
   await expect(checkPicker).toBeHidden();
+  await expect(page.getByRole("button", { name: /^Дата проверки/ })).toContainText("11:00");
+  const recording = page.getByRole("status", { name: "Выбранная аудиозапись" });
+  await expect(recording).toContainText("Запись S-0007");
+  await expect(recording).toContainText("Двигатель хорошо слышен. Звук можно использовать для проверки.");
+  await expect(page.getByRole("region", { name: "Помощник по руководствам" })).toContainText("Запись S-0007");
   const created = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/dialogs"));
-  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
+  await page.getByRole("button", { name: "Показать результат проверки" }).click();
   expect((await created).postDataJSON()).toEqual({ vehicle_id: second.vehicle_id, session_id: older.session_id });
 });
 
@@ -263,9 +281,11 @@ test("на телефоне открывает основание и возвр�
   const service = await stubService(page);
   await page.goto("/");
   await expect(page.getByText("ЯМЗ-236М2").first()).toBeVisible();
-  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
-  await expect(page.getByRole("heading", { name: "Обнаружена аномалия" })).toBeVisible();
-  await expect(page.getByText(/⚠ Запись с помехами/)).toBeVisible();
+  await page.getByRole("button", { name: "Показать результат проверки" }).click();
+  await expect(page.getByRole("heading", { name: "Звук отличается от обычного" })).toBeVisible();
+  await expect(page.getByText(/Запись с помехами. Из-за постороннего шума/)).toBeVisible();
+  await expect(page.getByText("90 из 100 баллов")).toBeVisible();
+  await expect(page.getByText("81 из 100 баллов")).toBeVisible();
   expect(service.diagnosisRequests).toEqual([{ version: 1 }]);
   const question = page.getByRole("textbox", { name: "Вопрос механику" });
   await question.fill("Как проверить зазор?");
@@ -284,11 +304,62 @@ test("на телефоне открывает основание и возвр�
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
 });
 
+test("мобильная подсказка видна над формой и сохраняет набранный вопрос", async ({ page }) => {
+  await stubService(page);
+  await page.goto("/");
+  const starter = page.getByRole("button", { name: "Что передать механику по S-0009?" });
+  await expect(starter).toBeInViewport();
+  expect(await starter.evaluate(button => {
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })).toBe(true);
+  const question = page.getByRole("textbox", { name: "Вопрос механику" });
+  await question.fill("Что слышно на прогретом двигателе?");
+  await expect(starter).toHaveCount(0);
+  await expect(question).toHaveValue("Что слышно на прогретом двигателе?");
+  await question.clear();
+  await starter.click();
+  await expect(question).toBeFocused();
+  await expect(question).toHaveValue("Что передать механику по S-0009?");
+});
+
+test("черновик вопроса остаётся после нового чата и перезагрузки", async ({ page }) => {
+  await stubService(page);
+  await page.goto("/");
+  const question = page.getByRole("textbox", { name: "Вопрос механику" });
+  await question.fill("Что слышно после прогрева?");
+  await page.getByRole("button", { name: "Новый чат", exact: true }).click();
+  await expect(question).toHaveValue("Что слышно после прогрева?");
+  await page.getByRole("button", { name: /^Дата проверки/ }).click();
+  await page.getByRole("button", { name: /S-0008/ }).click();
+  await expect(question).toHaveValue("");
+  await page.getByRole("button", { name: /^Дата проверки/ }).click();
+  await page.getByRole("button", { name: /S-0009/ }).click();
+  await expect(question).toHaveValue("Что слышно после прогрева?");
+  await page.reload();
+  await expect(question).toHaveValue("Что слышно после прогрева?");
+});
+
+test("следующий шаг учитывает основание для текущей аномалии", async ({ page }) => {
+  const operation = { ...evidence, fault_code: "F01" };
+  await stubService(page, operation);
+  await page.goto("/");
+  const showResult = page.getByRole("button", { name: "Показать результат проверки" });
+  await showResult.click();
+  await expect(showResult).toHaveCount(0);
+  const result = page.getByRole("region", { name: "Проверка двигателя" });
+  await expect(result).toContainText("Передайте ответственному механику запись и описание признака для очной дефектовки.");
+  const question = page.getByRole("textbox", { name: "Вопрос механику" });
+  await question.fill("Как проверить зазор?");
+  await question.press("Enter");
+  await expect(result).toContainText("Подтверждённые страницы есть в чате");
+});
+
 test("отправляет только сохранённую версию после отдельного подтверждения", async ({ page }) => {
   const service = await stubService(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
-  await page.getByRole("button", { name: "Создать заявку" }).click();
+  await page.getByRole("button", { name: "Показать результат проверки" }).click();
+  await page.getByRole("button", { name: "Создать черновик заявки" }).click();
   await page.getByRole("textbox", { name: "Заключение" }).fill("Осмотреть клапанный механизм");
   const priority = page.getByRole("combobox", { name: "Срочность дефектовки" });
   await priority.selectOption("high");
@@ -310,22 +381,24 @@ test("отправляет только сохранённую версию по
     operations: ["Проверка клапанов"], spare_parts: [],
   }]);
   await page.getByRole("button", { name: "Подтвердить отправку" }).click();
-  await expect(page.getByText("TKT-0027")).toBeVisible();
+  expect(service.confirmations).toEqual([]);
+  await page.getByRole("alertdialog").getByRole("button", { name: "Отправить в ТОиР" }).click();
+  await expect(page.getByText("TKT-0027").filter({ visible: true })).toBeVisible();
   expect(service.confirmations).toEqual([{ version: 2, dialog_version: 2, warning_acknowledged: true }]);
   await page.reload();
-  await expect(page.getByText("TKT-0027")).toBeVisible();
+  await expect(page.getByText("TKT-0027").filter({ visible: true })).toBeVisible();
   expect(service.confirmations).toHaveLength(1);
 });
 
 test("при низкой уверенности показывает порог и предупреждение, скрывая гипотезу и заявку", async ({ page }) => {
   await stubService(page, evidence, { ...diagnosis, confidence: 0.49 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
-  await expect(page.getByRole("heading", { name: "Уверенность ниже порога" })).toBeVisible();
-  await expect(page.getByText(/Минимальная уверенность для вывода — 0,50/)).toBeVisible();
-  await expect(page.getByText(/⚠ Запись с помехами/)).toBeVisible();
-  await expect(page.getByText(/Инженерная гипотеза/)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Создать заявку" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Показать результат проверки" }).click();
+  await expect(page.getByRole("heading", { name: "Программа не уверена в результате" })).toBeVisible();
+  await expect(page.getByText(/Уверенность ниже 50 баллов из 100/)).toBeVisible();
+  await expect(page.getByText(/Запись с помехами. Из-за постороннего шума/)).toBeVisible();
+  await expect(page.getByText(/Что проверить —/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Создать черновик заявки" })).toHaveCount(0);
 });
 
 test("показывает ошибку модели вместо аномалии и скрывает создание заявки", async ({ page }) => {
@@ -334,27 +407,36 @@ test("показывает ошибку модели вместо аномали
     model_conflict: "ЗМЗ-5234.10 · бензин. Сигнал F08 относится к дизелю. Повторите проверку.",
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Проверить звук двигателя" }).click();
+  await page.getByRole("button", { name: "Показать результат проверки" }).click();
   await expect(page.getByRole("heading", { name: "Ошибка модели", exact: true })).toBeVisible();
   await expect(page.getByText(/5234\.10.*F08.*Повторите проверку/)).toBeVisible();
-  await expect(page.getByText(/Инженерная гипотеза|Обнаружена аномалия/)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Создать заявку" })).toHaveCount(0);
+  await expect(page.getByText(/Что проверить —|Звук отличается от обычного/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Создать черновик заявки" })).toHaveCount(0);
 });
 
 test("главный механик видит изменение сводки и историю из очереди", async ({ page }) => {
   await stubService(page);
   await page.goto("/");
   await page.getByRole("button", { name: "Сменить роль" }).click();
-  await page.getByRole("button", { name: "Главный механик" }).click();
+  await page.getByRole("menuitemradio", { name: "Главный механик" }).click();
   await page.getByRole("button", { name: "Парк" }).click();
   await page.getByRole("button", { name: /B418HK98/ }).click();
   await expect(page.getByRole("heading", { name: "История проверок" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "S-0008" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Открыть проверку S-0008/ })).toBeVisible();
+  await expect(page.getByText("Последняя — 90 из 100 баллов.")).toBeVisible();
+  const sheet = page.getByRole("dialog", { name: "История проверок" });
+  await expect(sheet.getByText("Справочное фото модели МАЗ-5337")).toBeVisible();
+  expect(await sheet.evaluate(dialog => {
+    const lastCheck = dialog.querySelector(".register-events");
+    const photo = dialog.querySelector(".vehicle-photo");
+    return Boolean(lastCheck && photo && (lastCheck.compareDocumentPosition(photo) & Node.DOCUMENT_POSITION_FOLLOWING));
+  })).toBe(true);
   await page.getByRole("textbox", { name: "Причина карантина" }).fill("Проверка линии");
   await page.getByRole("button", { name: "Поместить в карантин" }).click();
   await page.getByRole("button", { name: "Подтвердить карантин" }).click();
-  await expect(page.getByText("Карантин", { exact: true }).first()).toBeVisible();
-  await page.getByRole("checkbox", { name: "Норма", exact: true }).uncheck();
+  await expect(page.getByRole("button", { name: "Снять карантин" })).toBeVisible();
+  await page.getByRole("button", { name: "Вернуться к списку" }).click();
+  await page.getByRole("button", { name: "Карантин", exact: true }).click();
   await expect(page.getByRole("button", { name: /B418HK98/ })).toContainText("Карантин");
 });
 
@@ -460,7 +542,7 @@ for (const delayed of ["restore", "create", "diagnose"] as const) {
       sessionStorage.setItem("mechanic-dialog:mechanic", dialogId);
     }, id);
     await page.goto(delayed === "restore" ? "/#source=source-1" : "/");
-    const action = page.getByRole("button", { name: "Проверить звук двигателя" });
+    const action = page.getByRole("button", { name: "Показать результат проверки" });
     try {
       if (delayed !== "restore") await action.click();
       await pending.waiting;
@@ -468,22 +550,98 @@ for (const delayed of ["restore", "create", "diagnose"] as const) {
       await page.getByRole("button", { name: /P456AT178/ }).click();
       await page.getByRole("button", { name: "Открыть последнюю проверку" }).click();
       await expect(page.getByRole("button", { name: "Сменить машину: P456AT178" })).toBeVisible();
-      await expect(action).toBeEnabled({ timeout: 1200 });
-      await action.click();
-      await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "По записи не удалось оценить двигатель" })).toBeVisible({ timeout: 3000 });
+      await expect(action).toHaveCount(0);
     } finally {
       pending.release();
     }
     await pending.completed;
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "По записи не удалось оценить двигатель" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Заявка на дефектовку" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /236-3902150-Б/ })).toHaveCount(0);
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Запись непригодна" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "По записи не удалось оценить двигатель" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Сменить машину: P456AT178" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Заявка на дефектовку" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /236-3902150-Б/ })).toHaveCount(0);
     await expect(page).not.toHaveURL(/#source=/);
   });
 }
+
+
+test("переключает тему клавиатурой, сохраняет выбор и возвращает фокус из выбора машины", async ({ page }) => {
+  await stubService(page);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  const theme = page.getByRole("button", { name: "Тёмная тема" });
+  await expect(theme).toHaveAttribute("aria-pressed", "true");
+  await theme.press("Enter");
+  await expect(page.locator("html")).toHaveClass(/light/);
+  await expect(theme).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(theme).toBeFocused();
+  await page.reload();
+  await expect(page.locator("html")).toHaveClass(/light/);
+  await theme.click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  const machine = page.getByRole("button", { name: /Сменить машину/ });
+  await machine.press("Enter");
+  const picker = page.getByRole("dialog", { name: "Выбрать машину" });
+  await expect(picker.getByRole("searchbox")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(picker.getByRole("button", { name: /B418HK98/ })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+  await expect(machine).toBeFocused();
+});
+
+test("повторяет загрузку страницы руководства и возвращает фокус к источнику", async ({ page }) => {
+  await stubService(page);
+  await page.goto("/");
+  const question = page.getByRole("textbox", { name: "Вопрос механику" });
+  await question.fill("Где проверить зазор?");
+  await question.press("Enter");
+  const source = page.getByRole("button", { name: /PDF 31/ });
+  await source.scrollIntoViewIfNeeded();
+  await expect(source.locator(".source-preview img")).toHaveAttribute("src", /^blob:/);
+  // The preview and reader share an endpoint. Fail the reading request after the preview loads.
+  await page.route("**/sources/source-1/page", route => route.fulfill({
+    status: 503, json: { detail: "Страница временно недоступна" },
+  }), { times: 1 });
+  await source.click();
+  const retry = page.getByRole("button", { name: "Повторить загрузку страницы" });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(page.getByRole("img", { name: /страница 31/ })).toBeVisible();
+  await page.route("**/sources/source-1/pdf", route => route.fulfill({ contentType: "application/pdf", body: "%PDF-1.4\n" }));
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Скачать руководство (PDF)" }).click();
+  expect((await download).suggestedFilename()).toBe("236-3902150-Б РЭ.pdf");
+  await page.getByRole("button", { name: "Вернуться к диалогу" }).click();
+  await expect(source).toBeFocused();
+});
+
+test("сохраняет локальный текст при конфликте версии заявки", async ({ page }) => {
+  const service = await stubService(page, evidence, diagnosis, { ticketConflict: true });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Показать результат проверки" }).click();
+  await page.getByRole("button", { name: "Создать черновик заявки" }).click();
+  const conclusion = page.getByRole("textbox", { name: "Заключение механика" });
+  const save = page.getByRole("button", { name: "Сохранить изменения" });
+  const confirm = page.getByRole("button", { name: "Подтвердить отправку" });
+  await conclusion.fill("Моё заключение");
+  await save.click();
+  await expect(page.getByRole("alert")).toContainText("Версия заявки изменилась");
+  await expect(conclusion).toHaveValue("Моё заключение");
+  await expect(confirm).toBeDisabled();
+  await page.getByText("Актуальная сохранённая версия").click();
+  await expect(page.getByText("Заключение из другого окна")).toBeVisible();
+  await save.click();
+  await expect(save).toBeDisabled();
+  expect(service.patchRequests).toEqual([expect.objectContaining({ version: 1 }), expect.objectContaining({
+    version: 2, conclusion: "Моё заключение",
+  })]);
+  expect(service.confirmations).toHaveLength(0);
+});

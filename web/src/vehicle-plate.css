@@ -1,0 +1,66 @@
+/* Glyphs from stanlapru/rus-carplates-font, revision 0cfc2e4, distributed under WTFPL. */
+@font-face {
+  font-family:"Russian Car Plates";
+  src:url("/fonts/rus-carplates.woff2") format("woff2");
+  font-weight:400;
+  font-display:swap;
+  ascent-override:100%;
+  descent-override:0%;
+  line-gap-override:0%;
+  unicode-range:U+0030-0039,U+0410,U+0412,U+0415,U+041A,U+041C-041E,U+0420-0423,U+0425;
+}
+
+.vehicle-plate { display:inline-flex; vertical-align:middle; font-size:1.25rem; white-space:nowrap; }
+.vehicle-plate[data-size=large] { font-size:1.6875rem; }
+.vehicle-plate-frame {
+  display:inline-grid;
+  grid-template-columns:max-content max-content;
+  align-items:stretch;
+  border:1px solid #373a34;
+  border-radius:.24em;
+  overflow:hidden;
+  background:#fdfdfb;
+  color:#11130f;
+  font-family:"Russian Car Plates","Inter Variable",system-ui,sans-serif;
+  font-weight:400;
+  font-synthesis:none;
+  font-variant-numeric:tabular-nums;
+  line-height:1;
+}
+.vehicle-plate-series {
+  display:flex;
+  align-items:baseline;
+  justify-content:center;
+  align-self:center;
+  gap:.07em;
+  padding:.11em .22em;
+}
+.vehicle-plate-region {
+  display:grid;
+  grid-template-rows:auto auto;
+  align-content:center;
+  justify-items:center;
+  gap:1px;
+  min-width:2.05em;
+  padding:3px .16em 2px;
+  border-inline-start:1px solid #373a34;
+  font-size:.87em;
+}
+.vehicle-plate-region > span:first-child { line-height:.98; }
+.vehicle-plate-country {
+  display:flex;
+  align-items:center;
+  gap:2px;
+  font-family:"Inter Variable",system-ui,sans-serif;
+  font-size:.53em;
+  font-weight:700;
+}
+.vehicle-plate-flag {
+  flex:none;
+  width:14px;
+  height:9px;
+  box-shadow:0 0 0 1px #1113;
+  background:linear-gradient(to bottom,#fff 0 33.333%,#0039a6 33.333% 66.667%,#d52b1e 66.667% 100%);
+}
+.vehicle-plate[data-size=large] .vehicle-plate-flag { width:18px; height:12px; }
+.vehicle-plate-fallback { font-weight:700; overflow-wrap:anywhere; }
