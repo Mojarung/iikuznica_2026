@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { checkDate, photoPath, request, type Profile } from "./api";
 
-export function ChatPhoto({ profile, dialogId, id, addedAt, checkedAt, enabled }: {
-  profile: Profile; dialogId: string; id: string; addedAt: string; checkedAt?: string; enabled: boolean;
+export function ChatPhoto({ profile, dialogId, id, number, addedAt, checkedAt, enabled }: {
+  profile: Profile; dialogId: string; id: string; number?: number; addedAt: string; checkedAt?: string; enabled: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
@@ -42,7 +42,7 @@ export function ChatPhoto({ profile, dialogId, id, addedAt, checkedAt, enabled }
         <button type="button" onClick={() => preview.current?.close()}>Закрыть</button>
       </dialog>
     </> : <small>{!enabled ? "Фотоосмотр выключен" : failed ? "Снимок недоступен" : "Загружаю снимок"}</small>}
-    <small>Фото добавлено {checkDate(addedAt)}</small>
+    <small>{number !== undefined && `Кадр №${number} · `}Фото добавлено {checkDate(addedAt)}</small>
     {checkedAt && <small>Аудиопроверка {checkDate(checkedAt)}</small>}
   </div>;
 }

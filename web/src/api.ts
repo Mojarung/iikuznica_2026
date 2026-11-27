@@ -92,7 +92,8 @@ export interface Dialog {
   session_id: string;
   messages: {
     role: "user" | "assistant"; text: string; evidence?: Evidence[]; kind?: string;
-    photo_id?: string; photo_stage?: string; photo_result_id?: string; photo_finding?: InspectionFinding; photo_added_at?: string; photo_audio_checked_at?: string;
+    photo_id?: string; inspection_photo_id?: string; photo_stage?: string; photo_result_id?: string;
+    photo_finding?: InspectionFinding; photo_added_at?: string; photo_audio_checked_at?: string;
   }[];
   diagnosis: Diagnosis | null;
   ticket: Ticket | null;
