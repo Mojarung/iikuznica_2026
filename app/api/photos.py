@@ -13,8 +13,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.agent.photo_inspection import (
     ASSESSMENT_TEXT, ENGINE, MAX_BODY_BYTES, MAX_PHOTO_BYTES, RESHOOT_DRAIN, InspectionFinding, PhotoObservation,
-    followup_instruction, inspection_context, inspection_instruction, normalize_photo, reference_caption,
-    result_instruction,
+    followup_instruction, inspection_context, inspection_instruction, normalize_photo, result_instruction,
 )
 from app.api.dependencies import Profile, profile
 from app.api.sessions import (
@@ -31,6 +30,7 @@ class PhotoFields(Version):
     photo_id: UUID
     caption: str = Field(max_length=1000)
     inspection_photo_id: UUID | None = None
+    origin: Literal["vehicle", "reference"] | None = None
 
 
 class Confirmation(Version):
@@ -44,7 +44,8 @@ class InspectionResult(Version):
 
 
 def latest_photo_id(row):
-    return next((message.get("photo_id") for message in reversed(row["messages"]) if message.get("photo_added_at")), None)
+    return next((message["photo_id"] for message in reversed(row["messages"])
+                 if message.get("photo_added_at") and not message.get("photo_reference")), None)
 
 
 def enabled(request):
@@ -91,19 +92,20 @@ async def read_form(request):
             yield chunk
 
     try:
-        form = await MultiPartParser(request.headers, bounded_stream(), max_files=1, max_fields=4).parse()
+        form = await MultiPartParser(request.headers, bounded_stream(), max_files=1, max_fields=5).parse()
         try:
             keys = {"version", "photo_id", "caption", "photo"}
-            if "inspection_photo_id" in form:
-                keys.add("inspection_photo_id")
+            keys.update({"inspection_photo_id", "origin"}.intersection(form.keys()))
             if (len(form.multi_items()) != len(keys) or set(form.keys()) != keys
                     or not isinstance(form["photo"], UploadFile)
                     or any(not isinstance(form[key], str) for key in keys - {"photo"})):
                 raise ValueError("Invalid form fields")
             fields = PhotoFields(
                 version=form["version"], photo_id=form["photo_id"], caption=form["caption"].strip(),
-                inspection_photo_id=form.get("inspection_photo_id"),
+                inspection_photo_id=form.get("inspection_photo_id"), origin=form.get("origin"),
             )
+            if fields.origin == "reference" and fields.inspection_photo_id:
+                raise HTTPException(422, "Справочный кадр нельзя привязать к осмотру машины.")
             file = form["photo"]
             data = await file.read(MAX_PHOTO_BYTES + 1)
             if len(data) > MAX_PHOTO_BYTES:
@@ -140,8 +142,7 @@ def start_photo(pool, user, dialog_id, fields, digest):
         return row, None
 
 
-def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | None, digest, *,
-               vision_failed=False, reference=False):
+def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | None, digest, *, vision_failed=False):
     if observation is None:
         assessment = "confirm_candidate"
         text = "Фото сохранено. Подтвердите, если на снимке водяной насос выбранной машины."
@@ -154,7 +155,7 @@ def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | No
         if assessment == "confirm_candidate" and observation.view == "context_missing":
             text = ASSESSMENT_TEXT["context_missing"] + " Можно подтвердить вручную, если вы узнаёте насос выбранной машины."
         structured_observation = observation.model_dump()
-    if reference:
+    if fields.origin == "reference":
         assessment = "reference_photo"
         text = ASSESSMENT_TEXT[assessment]
     with pool.connection() as conn, conn.transaction():
@@ -179,7 +180,9 @@ def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | No
                 text = followup_instruction(observation, context.get("latest_result"))
             assessment = "followup_photo"
         messages = [
-            photo | {"role": "user", "text": fields.caption or "Фото для осмотра",
+            photo | {"role": "user", "text": fields.caption or (
+                "Фото для сравнения" if fields.origin == "reference" else "Фото для осмотра"
+            ),
                      "photo_added_at": created.isoformat(), "photo_audio_checked_at": row["checked_at"].isoformat()},
             assistant_message(photo | {"text": text, "photo_stage": assessment, "evidence": []}),
         ]
@@ -194,6 +197,8 @@ async def upload_photo(dialog_id: UUID, request: Request, user: Profile = Depend
     fields, data, media_type = await read_form(request)
     caption = fields.caption.encode("utf-8")
     digest = sha256()
+    if fields.origin == "reference":
+        digest.update(b"\xff\xff\xff\xfe")
     if fields.inspection_photo_id:
         # Reserve a prefix larger than any allowed caption length.
         digest.update(b"\xff\xff\xff\xff" + fields.inspection_photo_id.bytes)
@@ -222,9 +227,7 @@ async def upload_photo(dialog_id: UUID, request: Request, user: Profile = Depend
                 return replay
             observation = None
             vision_failed = False
-            reference = (await run_in_threadpool(reference_caption, state.agent, fields.caption)
-                         if state.settings.photo_guidance_v2 and state.settings.photo_caption_classifier else False)
-            if not state.settings.photo_chat_manual_only and not reference and not cancelled:
+            if not state.settings.photo_chat_manual_only and fields.origin != "reference" and not cancelled:
                 network = asyncio.create_task(observe_photo(state.vision_http, state.settings, jpeg))
                 try:
                     observation = await network
@@ -236,7 +239,6 @@ async def upload_photo(dialog_id: UUID, request: Request, user: Profile = Depend
                 return
             result = await run_in_threadpool(
                 save_photo, state.pool, user, row, fields, jpeg, observation, digest, vision_failed=vision_failed,
-                reference=reference,
             )
             saved = True
             return result

@@ -92,7 +92,7 @@ export interface Dialog {
   session_id: string;
   messages: {
     role: "user" | "assistant"; text: string; evidence?: Evidence[]; kind?: string;
-    photo_id?: string; inspection_photo_id?: string; photo_stage?: string; photo_result_id?: string;
+    photo_id?: string; inspection_photo_id?: string; photo_stage?: string; photo_result_id?: string; photo_reference?: boolean;
     photo_finding?: InspectionFinding; photo_added_at?: string; photo_audio_checked_at?: string;
     injection_timing_prompt?: boolean;
   }[];
@@ -118,8 +118,9 @@ export const inspectionFindings = {
 export type InspectionFinding = keyof typeof inspectionFindings;
 
 export type PhotoDecision = "confirmed" | "rejected";
+export type PhotoOrigin = "vehicle" | "reference";
 export type PhotoAction =
-  | { kind: "upload"; id: string; file: File; caption: string; inspectionPhotoId?: string }
+  | { kind: "upload"; id: string; file: File; caption: string; origin: PhotoOrigin; inspectionPhotoId?: string }
   | { kind: "result"; id: string; resultId: string; text: string; finding: InspectionFinding }
   | { kind: "decision"; id: string; decision: PhotoDecision };
 
@@ -215,6 +216,7 @@ export function postPhoto(profile: Profile, dialog: Dialog, action: PhotoAction,
   body.set("version", String(dialog.version));
   body.set("photo_id", action.id);
   body.set("caption", action.caption);
+  body.set("origin", action.origin);
   if (action.inspectionPhotoId) body.set("inspection_photo_id", action.inspectionPhotoId);
   body.set("photo", action.file);
   return api<Dialog>(profile, dialogPath(dialog.dialog_id) + "/photo-messages", { method: "POST", body, signal });

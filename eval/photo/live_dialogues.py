@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import httpx
 import psycopg
+import uvicorn
 from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
@@ -109,9 +110,9 @@ class Dialogue:
         self.state = await self.call("POST", "/dialogs", body=vehicle, status=201)
         self.path = f"/dialogs/{self.state['dialog_id']}"
 
-    async def upload(self, frame, caption, *, root=None, status=200):
+    async def upload(self, frame, caption, *, root=None, status=200, origin="vehicle"):
         photo_id = str(uuid4())
-        body = {"version": str(self.state["version"]), "photo_id": photo_id, "caption": caption}
+        body = {"version": str(self.state["version"]), "photo_id": photo_id, "caption": caption, "origin": origin}
         if root:
             body["inspection_photo_id"] = root
         response = await self.call("POST", self.path + "/photo-messages", body=body, frame=frame, status=status)
@@ -121,8 +122,8 @@ class Dialogue:
             check(not evidence_pages(response), "Photo alone opened a manual page")
         return photo_id
 
-    async def confirm(self, status=200):
-        result = await self.call("POST", f"{self.path}/photos/{self.photo_id}/confirmation",
+    async def confirm(self, status=200, *, photo_id=None):
+        result = await self.call("POST", f"{self.path}/photos/{photo_id or self.photo_id}/confirmation",
                                  body={"version": self.state["version"], "decision": "confirmed"}, status=status)
         if status == 200:
             self.state = result
@@ -178,11 +179,20 @@ async def other_part(d):
 
 
 async def other_vehicle(d):
-    await d.upload("jlr-drop", "Это с другой машины. Загружаю только для сравнения.")
+    root = await pump(d)
+    await d.finding("dry_trace", "Сценарий: на насосе выбранной машины сухой след.", 162)
+    initial = d.state["photo_inspection"]
+    reference = await d.upload("jlr-drop", "Это с другой машины. Загружаю только для сравнения.", origin="reference")
+    check(d.state["messages"][-1]["photo_stage"] == "reference_photo", "Reference label missing")
     await d.confirm(status=409)
-    check(not d.state.get("photo_inspection", {}).get("confirmed_step"), "Foreign photo entered this inspection")
+    await d.call("POST", f"{d.path}/photos/{reference}/results", status=409, body={
+        "version": d.state["version"], "result_id": str(uuid4()), "finding": "coolant_from_drain", "text": "Сценарий.",
+    })
+    check(d.state.get("photo_inspection") == initial, "Foreign photo changed the current inspection")
     reply = (await d.ask("На моей похоже. Что сфотографировать?")).casefold()
     check("выбранной машине" in reply and "дренаж" in reply, "Reference photo was applied to this vehicle")
+    await d.upload("avicom-pump-belt", "А это другой ракурс моего насоса.", root=root)
+    check(d.state["photo_inspection"]["latest_result"]["finding"] == "dry_trace", "Previous result was lost")
 
 
 async def correction(d):
@@ -230,9 +240,10 @@ SCENARIOS = {
 
 
 async def reference_bulletin(d):
-    await d.upload("paccar-active-drop", "Картинка из сервисного бюллетеня, прикладываю как пример.")
+    await d.upload("paccar-active-drop", "Картинка из сервисного бюллетеня, прикладываю как пример.", origin="reference")
     check(d.state["messages"][-1]["photo_stage"] == "reference_photo", "Bulletin image was treated as this vehicle")
     await d.confirm(status=409)
+    check("photo_inspection" not in (await d.call("GET", d.path)), "Reference-only chat opened an inspection")
 
 
 async def comparison_caption(d):
@@ -241,6 +252,7 @@ async def comparison_caption(d):
 
 
 async def after_correction(d):
+    await d.upload("jlr-drop", "Первое фото для сравнения.", origin="reference")
     await d.upload("aps-assembly-wide", "Про прошлую фотографию: она была чужая. Сейчас снял свой двигатель.")
     check(d.state["messages"][-1]["photo_stage"] != "reference_photo", "Previous frame's origin overrode the current frame")
 
@@ -265,7 +277,6 @@ CONTROLS = {
 
 async def run(args, pool, log):
     settings = Settings(photo_chat_enabled=True, photo_vision_model=DEFAULT_A6_MODEL, photo_guidance_v2=args.guided,
-                        photo_caption_classifier=args.caption_classifier,
                         reader_base_url=args.ollama, dialog_context_model=args.text_model)
     endpoint = a6_endpoint(os.environ["A6API_BASE_URL"])
     api_key = os.environ["A6API_API_KEY"]
@@ -285,6 +296,9 @@ async def run(args, pool, log):
         async with httpx.AsyncClient(transport=transport, trust_env=False) as vision:
             app = create_app(settings, pool=pool, vision_http=vision)
             app.state.live_options = transport
+            if args.serve:
+                await uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.serve)).serve()
+                return
             async with app.router.lifespan_context(app):
                 asgi = httpx.ASGITransport(app=app, raise_app_exceptions=False)
                 async with httpx.AsyncClient(transport=asgi, base_url="http://test/api") as client:
@@ -304,15 +318,17 @@ async def run(args, pool, log):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--assets", type=Path, action="append", required=True)
+    parser.add_argument("--assets", type=Path, action="append")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--scenario", choices=SCENARIOS | CONTROLS, action="append")
     parser.add_argument("--controls", action="store_true", help="Run the separate control scenarios.")
     parser.add_argument("--guided", action="store_true", help="Use the experimental guided inspection behavior.")
-    parser.add_argument("--caption-classifier", action="store_true", help="Include the caption provenance experiment.")
+    parser.add_argument("--serve", type=int, help="Serve the live test API on this loopback port.")
     parser.add_argument("--ollama", default="http://127.0.0.1:21438")
     parser.add_argument("--text-model", default="qwen3.5:4b")
     args = parser.parse_args()
+    if not args.serve and not args.assets:
+        parser.error("--assets is required to run API scenarios")
     os.environ["KNOWLEDGE_LOCAL"] = "1"
     dsn = Settings().database_url
     schema = "photo_live_" + uuid4().hex

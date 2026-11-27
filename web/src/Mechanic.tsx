@@ -3,7 +3,7 @@ import { Icon } from "./Icon";
 import { type ClipboardEvent, type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   api, ApiError, type Check, type Diagnosis, type Dialog, dialogPath, type Evidence, evidenceLabel,
-  confidenceMinimum, type InspectionFinding, inspectionFindings, outcome, post, postPhoto, type PhotoAction, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
+  confidenceMinimum, type InspectionFinding, inspectionFindings, outcome, post, postPhoto, type PhotoAction, type PhotoOrigin, type Profile, qualityLabel, scoreLabel, unusableDiagnosis,
   type Vehicle, type VehicleHistory, vehiclePath,
 } from "./api";
 import { SourcePage } from "./SourcePage";
@@ -82,7 +82,7 @@ export function Mechanic({ profile, vehicles, selection }: {
   const [question, setQuestion] = useState("");
   const [outgoing, setOutgoing] = useState<string>();
   const [photoEnabled, setPhotoEnabled] = useState(false);
-  const [attachment, setAttachment] = useState<{ file: File; id: string }>();
+  const [attachment, setAttachment] = useState<{ file: File; id: string; origin?: PhotoOrigin }>();
   const [previewUrl, setPreviewUrl] = useState("");
   const [resultMode, setResultMode] = useState(false);
   const [finding, setFinding] = useState<InspectionFinding>("unclear");
@@ -115,7 +115,7 @@ export function Mechanic({ profile, vehicles, selection }: {
   const canAttach = photoEnabled && context?.engine_model === "ЯМЗ-536" && Boolean(sessionId);
   const photoIds = dialog?.messages.flatMap(message =>
     message.photo_added_at && message.photo_id ? [message.photo_id] : []) ?? [];
-  const lastPhoto = photoIds.at(-1);
+  const lastPhoto = dialog?.messages.filter(message => message.photo_added_at && !message.photo_reference).at(-1)?.photo_id;
   const photoNumbers = new Map(photoIds.map((id, index) => [id, index + 1]));
   const inspection = dialog?.photo_inspection;
   const activeInspectionId = inspection?.result_available ? inspection.confirmed_step?.photo_id : undefined;
@@ -135,6 +135,8 @@ export function Mechanic({ profile, vehicles, selection }: {
   }
   const resultAvailable = canAttach && Boolean(inspection?.result_available);
   const activeResultMode = resultMode && resultAvailable && !attachment;
+  const sendLabel = attachment?.origin === "reference" ? "Отправить фото для сравнения"
+    : attachment ? "Отправить на фотоосмотр" : "Отправить";
   const photoDecision = dialog?.messages.filter(
     message => message.photo_id === lastPhoto && ["confirmed", "rejected"].includes(message.photo_stage ?? ""),
   ).at(-1)?.photo_stage;
@@ -269,7 +271,7 @@ export function Mechanic({ profile, vehicles, selection }: {
             return;
           }
           if (action.kind === "decision" && (
-            updated.messages.filter(message => message.photo_added_at).at(-1)?.photo_id !== action.id ||
+            updated.messages.filter(message => message.photo_added_at && !message.photo_reference).at(-1)?.photo_id !== action.id ||
             updated.messages.some(message => message.photo_id === action.id &&
               ["confirmed", "rejected"].includes(message.photo_stage ?? ""))
           )) {
@@ -342,7 +344,7 @@ export function Mechanic({ profile, vehicles, selection }: {
     if (action.kind === "upload") {
       setAttachment(undefined);
       setLinkNewFrame(false);
-      if (!action.inspectionPhotoId) setFinding("unclear");
+      if (action.origin === "vehicle" && !action.inspectionPhotoId) setFinding("unclear");
     }
     if (action.kind === "result") {
       setResultMode(false);
@@ -422,8 +424,10 @@ export function Mechanic({ profile, vehicles, selection }: {
     event.preventDefault();
     const text = question.trim();
     if (attachment) {
-      const inspectionPhotoId = linkNewFrame ? inspection?.confirmed_step?.photo_id : undefined;
-      void act("photo", undefined, { kind: "upload", ...attachment, caption: text, inspectionPhotoId });
+      if (!attachment.origin) return;
+      const inspectionPhotoId = attachment.origin === "vehicle" && linkNewFrame
+        ? inspection?.confirmed_step?.photo_id : undefined;
+      void act("photo", undefined, { kind: "upload", ...attachment, origin: attachment.origin, caption: text, inspectionPhotoId });
     } else if (activeResultMode && lastPhoto && text) {
       void act("photo", undefined, { kind: "result", id: lastPhoto, resultId: crypto.randomUUID(), text, finding });
     } else if (text) {
@@ -445,6 +449,7 @@ export function Mechanic({ profile, vehicles, selection }: {
     setPhotoRetry(undefined);
     setPhotoError("");
     setResultMode(false);
+    setLinkNewFrame(false);
     setAttachment({ file, id: crypto.randomUUID() });
     composer.current?.focus();
   }
@@ -502,7 +507,7 @@ export function Mechanic({ profile, vehicles, selection }: {
               {message.role === "user" && message.photo_added_at && message.photo_id &&
                 <ChatPhoto profile={profile} dialogId={dialog.dialog_id} id={message.photo_id}
                   addedAt={message.photo_added_at} checkedAt={message.photo_audio_checked_at}
-                  number={photoNumbers.get(message.photo_id)} enabled={photoEnabled}/>}
+                  number={photoNumbers.get(message.photo_id)} reference={message.photo_reference} enabled={photoEnabled}/>}
               {message.photo_result_id ? <small>
                 <span>{photoResultLabels.get(message.photo_result_id)}</span>
                 {message.photo_finding && <><br/>{inspectionFindings[message.photo_finding]}</>}
@@ -576,8 +581,23 @@ export function Mechanic({ profile, vehicles, selection }: {
             </>}
             {attachment && <div className="chat-photo-draft">
               {previewUrl && <img src={previewUrl} alt="Предпросмотр фото"/>}
-              <strong>Фотоосмотр водяного насоса</strong>
-              {inspection?.confirmed_step && <label>
+              <div className="chat-photo-draft-fields">
+              <fieldset className="chat-photo-origin" disabled={locked || dialog?.pending}>
+                <legend>Источник снимка</legend>
+                <div>
+                  {([["vehicle", "С этой машины"], ["reference", "Для сравнения"]] as const).map(([origin, label]) =>
+                    <label key={origin}>
+                      <input type="radio" name="photo-origin" value={origin} checked={attachment.origin === origin}
+                        onChange={() => {
+                          setAttachment({ ...attachment, id: crypto.randomUUID(), origin });
+                          setLinkNewFrame(false);
+                          setPhotoRetry(undefined);
+                        }}/>
+                      {label}
+                    </label>)}
+                </div>
+              </fieldset>
+              {attachment.origin === "vehicle" && inspection?.confirmed_step && <label>
                 <input type="checkbox" checked={linkNewFrame} disabled={locked || dialog?.pending}
                   onChange={event => {
                     setLinkNewFrame(event.target.checked);
@@ -586,6 +606,7 @@ export function Mechanic({ profile, vehicles, selection }: {
                   }}/>
                 Это тот же насос
               </label>}
+              </div>
               <button type="button" className="chat-photo-remove" aria-label="Убрать" title="Убрать фото"
                 disabled={locked || dialog?.pending} onClick={() => {
                   setAttachment(undefined); setLinkNewFrame(false); setPhotoError(""); setPhotoRetry(undefined);
@@ -647,9 +668,9 @@ export function Mechanic({ profile, vehicles, selection }: {
                   <Icon name={voiceActive ? "stop" : "mic"}/>
                 </button>}
                 <button type="submit" className="chat-send"
-                  title={attachment ? "Отправить на фотоосмотр" : "Отправить"}
-                  aria-label={attachment ? "Отправить на фотоосмотр" : "Отправить"}
-                  disabled={locked || dialog?.pending || (!attachment && !question.trim()) || !sessionId}>
+                  title={sendLabel}
+                  aria-label={sendLabel}
+                  disabled={locked || dialog?.pending || (attachment ? !attachment.origin : !question.trim()) || !sessionId}>
                   <Icon name="send"/>
                 </button>
               </div>
