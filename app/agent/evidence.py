@@ -199,7 +199,7 @@ def mentioned_engines(question: str) -> set[str]:
 
 
 def cited_excerpt(engine: str, question: str, choices: list[dict], choice: ReferenceChoice) -> dict | None:
-    from app.knowledge.retrieve import lexical_terms
+    from app.knowledge.retrieve import figure_legend_matches, lexical_terms
 
     if choice is None or not 1 <= choice.passage <= len(choices):
         return None
@@ -216,6 +216,8 @@ def cited_excerpt(engine: str, question: str, choices: list[dict], choice: Refer
     if not re.match(r"(?:\d+[.)]\s*)?[А-ЯЁA-Z]", excerpt) or not complete:
         return None
     if not 25 <= len(excerpt) <= 950 or not supports_requested_property({"answer_text": excerpt}, question):
+        return None
+    if not figure_legend_matches(question, excerpt, evidence["text"]):
         return None
     if POSITION_QUESTION.search(question):
         setup = SETUP.search(question)

@@ -115,6 +115,34 @@ def lexical_terms(text):
     return tuple(STEMMERS.ru.stemWords(tokens))
 
 
+FIGURE_MARKERS = frozenset(lexical_terms("рис рисунок рисунка рисунке"))
+LEGEND_DASHES = str.maketrans({"–": "-", "—": "-", "−": "-"})
+
+
+def figure_references(terms):
+    return {number for label, number in zip(terms, terms[1:])
+            if label in FIGURE_MARKERS and number.isdecimal()}
+
+
+def figure_legend_matches(question, quote, window):
+    """Require a named part or an identified figure for a quoted legend row."""
+    question_terms = lexical_terms(question)
+    requested = set(question_terms)
+    rows = []
+    for row in quote.translate(LEGEND_DASHES).replace(":", ";").split(";"):
+        number, dash, description = row.strip().partition("-")
+        if dash and number.strip() in requested and number.strip().isdecimal():
+            terms = lexical_terms(description)
+            if terms and not terms[0].isdecimal():
+                rows.append(set(terms))
+    if not rows:
+        return True
+    before, exact, _ = window.partition(quote)
+    figures = figure_references(lexical_terms(before + exact if exact else window))
+    return (not figures or all(part <= requested for part in rows)
+            or (len(figures) == 1 and figures <= figure_references(question_terms)))
+
+
 def sparse(text, *, query=False):
     weights = Counter(lexical_terms(text))
     rows = sorted((int.from_bytes(hashlib.blake2s(term.encode(), digest_size=4).digest(), "big"),
