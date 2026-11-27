@@ -34,5 +34,7 @@ class Settings:
     gigachat_ca_pem: str | None = field(default_factory=lambda: os.getenv("GIGACHAT_CA_PEM") or None, repr=False)
     photo_chat_enabled: bool = field(default_factory=lambda: os.getenv("PHOTO_CHAT_ENABLED") == "1")
     photo_chat_manual_only: bool = field(default_factory=lambda: os.getenv("PHOTO_CHAT_MANUAL_ONLY") == "1")
+    photo_guidance_v2: bool = field(default_factory=lambda: os.getenv("PHOTO_GUIDANCE_V2") == "1")
+    photo_caption_classifier: bool = field(default_factory=lambda: os.getenv("PHOTO_CAPTION_CLASSIFIER") == "1")
     photo_vision_model: str = field(default_factory=lambda: os.getenv("PHOTO_VISION_MODEL", "qwen3.5:4b"))
     photo_vision_base_url: str = field(default_factory=lambda: os.getenv("PHOTO_VISION_BASE_URL", "http://ollama:11434"))

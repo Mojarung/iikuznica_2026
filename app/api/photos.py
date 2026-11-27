@@ -12,8 +12,9 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.agent.photo_inspection import (
-    ASSESSMENT_TEXT, ENGINE, MAX_BODY_BYTES, MAX_PHOTO_BYTES, InspectionFinding, PhotoObservation,
-    followup_instruction, inspection_context, inspection_instruction, normalize_photo, result_instruction,
+    ASSESSMENT_TEXT, ENGINE, MAX_BODY_BYTES, MAX_PHOTO_BYTES, RESHOOT_DRAIN, InspectionFinding, PhotoObservation,
+    followup_instruction, inspection_context, inspection_instruction, normalize_photo, reference_caption,
+    result_instruction,
 )
 from app.api.dependencies import Profile, profile
 from app.api.sessions import (
@@ -139,15 +140,23 @@ def start_photo(pool, user, dialog_id, fields, digest):
         return row, None
 
 
-def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | None, digest):
+def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | None, digest, *,
+               vision_failed=False, reference=False):
     if observation is None:
         assessment = "confirm_candidate"
         text = "Фото сохранено. Подтвердите, если на снимке водяной насос выбранной машины."
+        if vision_failed:
+            text = "Фото сохранено. Анализ снимка недоступен. Подтвердите насос вручную, если он на выбранной машине."
         structured_observation = {}
     else:
         assessment = observation.assessment()
         text = ASSESSMENT_TEXT[assessment]
+        if assessment == "confirm_candidate" and observation.view == "context_missing":
+            text = ASSESSMENT_TEXT["context_missing"] + " Можно подтвердить вручную, если вы узнаёте насос выбранной машины."
         structured_observation = observation.model_dump()
+    if reference:
+        assessment = "reference_photo"
+        text = ASSESSMENT_TEXT[assessment]
     with pool.connection() as conn, conn.transaction():
         require_photo_claim(conn, user, row)
         created = conn.execute(
@@ -156,10 +165,15 @@ def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | No
             (row["dialog_id"], fields.photo_id, digest, jpeg, assessment, Jsonb(structured_observation)),
         ).fetchone()["created_at"]
         photo = {"kind": "photo", "photo_id": str(fields.photo_id)}
-        if fields.inspection_photo_id:
+        if assessment == "reference_photo":
+            photo["photo_reference"] = True
+        elif fields.inspection_photo_id:
             photo["inspection_photo_id"] = str(fields.inspection_photo_id)
             if observation is None:
                 text = "Кадр добавлен к осмотру. Запишите, что удалось увидеть или измерить."
+                if vision_failed:
+                    text = ("Кадр сохранён. Анализ недоступен. " + RESHOOT_DRAIN
+                            + " Если уже проверили участок очно, запишите результат вручную.")
             else:
                 context = inspection_context(row["messages"]) or {}
                 text = followup_instruction(observation, context.get("latest_result"))
@@ -207,16 +221,22 @@ async def upload_photo(dialog_id: UUID, request: Request, user: Profile = Depend
             if replay is not None or cancelled:
                 return replay
             observation = None
-            if not state.settings.photo_chat_manual_only:
+            vision_failed = False
+            reference = (await run_in_threadpool(reference_caption, state.agent, fields.caption)
+                         if state.settings.photo_guidance_v2 and state.settings.photo_caption_classifier else False)
+            if not state.settings.photo_chat_manual_only and not reference and not cancelled:
                 network = asyncio.create_task(observe_photo(state.vision_http, state.settings, jpeg))
                 try:
                     observation = await network
                 except (TimeoutError, httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
-                    raise HTTPException(503, RETRY) from exc
+                    if not state.settings.photo_guidance_v2:
+                        raise HTTPException(503, RETRY) from exc
+                    vision_failed = True
             if cancelled:
                 return
             result = await run_in_threadpool(
-                save_photo, state.pool, user, row, fields, jpeg, observation, digest,
+                save_photo, state.pool, user, row, fields, jpeg, observation, digest, vision_failed=vision_failed,
+                reference=reference,
             )
             saved = True
             return result
