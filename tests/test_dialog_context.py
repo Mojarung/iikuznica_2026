@@ -63,6 +63,7 @@ def test_comparison_requires_binding_even_when_units_match():
         return ComparisonBinding(relation="different_parameter", reading=0)
     answer, evidence = checked_followup(question, topic, classify)
     assert "другому параметру" in answer
+    assert "Ресурс после капитального ремонта не менее 80%" in answer
     assert evidence == [source]
 
 

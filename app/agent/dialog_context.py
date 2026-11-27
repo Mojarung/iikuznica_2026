@@ -182,10 +182,13 @@ def checked_followup(question, topic: Topic, bind=None) -> tuple[str, list[dict]
     decision = bind(masked_question, topic.question, masked_quote)
     if decision is None or decision.relation in {"unclear", "other_request"}:
         return None
-    if decision.relation == "different_parameter":
-        return "Процитированная норма относится к другому параметру. По ней этот замер оценить нельзя.", [hit]
-    if decision.relation == "different_condition":
-        return "Процитированная норма относится к другим условиям. По ней этот замер оценить нельзя.", [hit]
+    if decision.relation in {"different_parameter", "different_condition"}:
+        mismatch = ("другому параметру" if decision.relation == "different_parameter" else "другим условиям")
+        before = quote[:start].rsplit(". ", 1)[-1]
+        after = quote[end:].partition(". ")[0]
+        clause = before + quote[start:end] + after
+        return (f"Процитированная норма относится к {mismatch}. По ней этот замер оценить нельзя. "
+                f"В руководстве сказано «{clause.rstrip('.')}».", [hit])
     if not 1 <= decision.reading <= len(selected):
         return None
     value = _amount(selected[decision.reading - 1][1])
