@@ -85,3 +85,27 @@ uv run --locked python -m eval.photo.caption_provenance \
 [Раннер зрения](vision_eval.py) использует Ollama `/api/version`, `/api/tags` и `/api/chat`. Локальный адаптер A6API для текстового эксперимента отклоняет поле `images`. В сохранённом каталоге A6API от 27.11.2026 есть `gemini-4-hydrogen` и `gemini-3.8-flash` с типом интерфейса OpenAI. Этот снимок каталога подтверждает наличие записей. Поддержка JPEG, доступ ключа, соответствие официальным моделям Google и стоимость запроса ещё не проверены.
 
 Для парного сравнения достаточно отдельного транспорта стенда с теми же JPEG, текстами и схемами. Начальный набор включает два кадра течи JLR одной серии, два сухих кадра Mazda, блик GM и каплю на другом узле Honda. Сначала проверяется один вызов на мокром кадре JLR. Если шлюз принимает изображение и возвращает валидный ответ, результат входит в 12 запланированных вызовов по шести кадрам. [Счётчик](score_unmarked_oem.py) отдельно показывает валидность, различение видимой формы, ложную влагу и ложное распознавание помпы. Для каждого вызова нужны исходный ответ, фактический ID модели, статус, время, хеш JPEG, usage и списание шлюза. Кадры АВИКОМ на 01:16 и 01:53, турбина АВИКОМ и общий план APS подходят для отдельного контроля ракурса и узла. Происхождение конкретного загруженного файла и состояние насоса на выбранном ТС оцениваются отдельно от зрения.
+
+### Запуск отдельного транспорта A6API
+
+Подготовка по команде ниже проверяет хеш вырезки. Ключ при `--prepare-only` не читается. На реальном JPEG `jlr-drop` через MockTransport сверены байты вложения и исходный промпт, строгая валидация JSON, модель из ответа, счётчики токенов и отказ HTTP 400 при неподдерживаемом вложении.
+
+```sh
+uv run --locked python -m eval.photo.vision_eval \
+  --backend a6api --prepare-only --case jlr-drop \
+  --manifest eval/photo/unmarked-oem-cases.json \
+  --pdf-dir /private/tmp/iikuznica-new-oem-photos-6f9bfb9 \
+  --output /tmp/iik-photo-a6-preflight.jsonl
+```
+
+После настройки `A6API_BASE_URL` и `A6API_API_KEY` в окружении первый живой вызов отправит только один публичный кадр. Указывайте адрес `/v1` шлюза, выдавшего ключ. Если проверенный шлюз предоставляет Gemini 3.8 Flash, замените модель на `gemini-3.8-flash`.
+
+```sh
+uv run --locked python -m eval.photo.vision_eval \
+  --backend a6api --model gemini-4-hydrogen --case jlr-drop --variants baseline \
+  --manifest eval/photo/unmarked-oem-cases.json \
+  --pdf-dir /private/tmp/iikuznica-new-oem-photos-6f9bfb9 \
+  --output /tmp/iik-photo-a6-smoke.jsonl
+```
+
+После успешной проверки модели из ответа, JPEG и JSON уберите `--case jlr-drop`, укажите `--variants baseline cues` и новый выходной файл `/tmp/iik-photo-a6-full.jsonl`. Полный прогон сделает 12 вызовов отдельно от пробного. Для сравнения метрик запустите `uv run --locked python -m eval.photo.score_unmarked_oem /tmp/iik-photo-a6-full.jsonl`. Сверьте `upstream_model` между строками и списание по `request_id` в шлюзе. Поле `usage` содержит счётчики из ответа, фактическую сумму сообщает шлюз. Реальные запросы транспорта в этой проверке не выполнялись.

@@ -1,3 +1,4 @@
+from base64 import b64decode
 from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
@@ -8,7 +9,7 @@ from PIL import Image
 import pypdfium2 as pdfium
 import pytest
 
-from eval.photo.vision_eval import evaluate, prepare_images
+from eval.photo.vision_eval import BASELINE, PhotoObservation, a6_endpoint, evaluate, prepare_images
 
 
 def test_visual_cue_fixture_limits_output_to_visible_labels():
@@ -74,3 +75,60 @@ def test_prepare_can_crop_a_selected_embedded_photo(tmp_path):
         assert blue > 180 and red < 30
     with pytest.raises(ValueError, match="Invalid embedded image index"):
         list(prepare_images({"fixture": entry | {"embedded_image": 2}}, tmp_path))
+
+
+def test_a6api_vision_preserves_jpeg_schema_usage_and_provider_errors(jpeg=None):
+    if jpeg is None:
+        data = BytesIO()
+        Image.new("RGB", (16, 16), "white").save(data, "JPEG")
+        jpeg = data.getvalue()
+
+    endpoint = a6_endpoint("https://api.a6api.vip/v1")
+    expected = {"view": "local", "part": "possible_water_pump", "trace": "possible_moisture"}
+    usage = {"prompt_tokens": 310, "completion_tokens": 25, "total_tokens": 335}
+
+    def envelope(content, finish="stop"):
+        return {"id": "fixture-completion", "model": "returned-model", "usage": usage,
+                "choices": [{"message": {"content": content}, "finish_reason": finish}]}
+
+    responses = iter([
+        httpx.Response(200, json=envelope(json.dumps(expected)), headers={"x-request-id": "fixture-request"}),
+        httpx.Response(200, json=envelope(json.dumps(expected | {"extra": "unsupported"}))),
+        httpx.Response(200, json=envelope("```json\n{}\n```")),
+        httpx.Response(200, json=envelope(json.dumps(expected), finish="length")),
+        httpx.Response(400, json={"error": {"code": "unsupported_image", "message": "Unsupported attachment"}}),
+    ])
+
+    def respond(request):
+        assert request.method == "POST"
+        assert request.url == endpoint
+        assert request.headers["Authorization"] == "Bearer fixture-token"
+        body = json.loads(request.content)
+        assert body["model"] == "gemini-4-hydrogen"
+        assert body["temperature"] == 0 and body["max_tokens"] == 128 and body["stream"] is False
+        assert body["response_format"] == {"type": "json_object"}
+        [user] = body["messages"]
+        assert user["role"] == "user"
+        prompt, attachment = user["content"]
+        assert prompt == {"type": "text", "text": BASELINE + "\n" +
+                          json.dumps(PhotoObservation.model_json_schema(), ensure_ascii=False)}
+        assert attachment["type"] == "image_url"
+        prefix, payload = attachment["image_url"]["url"].split(",", 1)
+        assert prefix == "data:image/jpeg;base64" and b64decode(payload, validate=True) == jpeg
+        return next(responses)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        records = [evaluate(client, endpoint, "gemini-4-hydrogen", "baseline", jpeg, a6_api_key="fixture-token")
+                   for _ in range(5)]
+    valid, extra_field, fenced, truncated, unsupported = records
+    assert valid["observation"] == expected
+    assert valid["upstream_model"] == "returned-model"
+    assert valid["usage"] == usage
+    assert valid["request_id"] == "fixture-request"
+    assert extra_field["request_id"] == "fixture-completion"
+    assert extra_field["error"] == fenced["error"] == "ValidationError"
+    assert truncated["error"] == "ValueError"
+    assert all("observation" not in record for record in records[1:])
+    assert unsupported["http_status"] == 400 and unsupported["error"] == "HTTPStatusError"
+    assert unsupported["request_id"] is None
+    assert "provider_error" not in unsupported

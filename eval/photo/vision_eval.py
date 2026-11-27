@@ -1,4 +1,4 @@
-"""Compare visual observations from Ollama on fixed crops of public OEM bulletins."""
+"""Compare visual observations on fixed crops of public OEM bulletins."""
 
 import argparse
 from base64 import b64encode
@@ -6,6 +6,7 @@ from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 from time import perf_counter
 from typing import Literal
@@ -164,7 +165,16 @@ def prepare_images(manifest, pdf_dir):
             yield case, entry["url"], jpeg
 
 
-def evaluate(client, base_url, model, variant, jpeg):
+def a6_endpoint(base_url):
+    url = httpx.URL(base_url)
+    if (url.scheme != "https" or url.host not in {"api.a6api.com", "api.a6api.vip"}
+            or url.port not in {None, 443} or url.userinfo or url.query or url.fragment
+            or url.path.rstrip("/") != "/v1"):
+        raise ValueError("Set A6API_BASE_URL to the HTTPS /v1 URL of the issuing gateway.")
+    return url.copy_with(path="/v1/chat/completions")
+
+
+def evaluate(client, base_url, model, variant, jpeg, *, a6_api_key=None):
     prompt, schema_type = VARIANTS[variant]
     schema = schema_type.model_json_schema()
     request = {
@@ -182,12 +192,49 @@ def evaluate(client, base_url, model, variant, jpeg):
     result = {"prompt": request["messages"][0]["content"], "options": request["options"]}
     started = perf_counter()
     try:
-        response = client.post(base_url + "/api/chat", json=request)
+        if a6_api_key is None:
+            response = client.post(base_url + "/api/chat", json=request)
+        else:
+            user = request["messages"][0]
+            result["options"] = {
+                "temperature": request["options"]["temperature"],
+                "max_tokens": request["options"]["num_predict"],
+                "response_format": {"type": "json_object"},
+            }
+            response = client.post(
+                base_url,
+                headers={"Authorization": f"Bearer {a6_api_key}"},
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": [
+                        {"type": "text", "text": user["content"]},
+                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + user["images"][0]}},
+                    ]}],
+                    "stream": False,
+                    **result["options"],
+                },
+                follow_redirects=False,
+            )
+            result["http_status"] = response.status_code
+            result["request_id"] = response.headers.get("x-request-id")
         response.raise_for_status()
         body = response.json()
-        result["response"] = body["message"]["content"]
+        if a6_api_key is None:
+            result["response"] = body["message"]["content"]
+        else:
+            result["request_id"] = result["request_id"] or body.get("id")
+            upstream_model = body["model"]
+            if not isinstance(upstream_model, str) or not upstream_model:
+                raise ValueError("Expected the returned model identifier.")
+            result["upstream_model"] = upstream_model
+            result["usage"] = body.get("usage")
+            choice = body["choices"][0]
+            result["response"] = choice["message"]["content"]
+            result["finish_reason"] = choice["finish_reason"]
+            if choice["finish_reason"] != "stop":
+                raise ValueError("Expected a complete provider response.")
         result["observation"] = schema_type.model_validate_json(result["response"]).model_dump()
-    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+    except (httpx.HTTPError, IndexError, KeyError, TypeError, ValueError) as exc:
         result["error"] = type(exc).__name__
     return result | {"seconds": round(perf_counter() - started, 3)}
 
@@ -200,33 +247,52 @@ def main():
     parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=["baseline", "surface"])
     parser.add_argument("--prepare-only", action="store_true", help="Verify images and write metadata without Ollama")
     parser.add_argument("--ollama", default="http://127.0.0.1:21438")
-    parser.add_argument("--model", default="qwen3.5:4b")
+    parser.add_argument("--model")
+    parser.add_argument("--backend", choices=["ollama", "a6api"], default="ollama")
+    parser.add_argument("--case", action="append", help="Run only the specified case ID. Repeat to select more cases.")
     args = parser.parse_args()
     frames = [frame for manifest in args.manifest or [MANIFEST]
               for frame in prepare_images(json.loads(manifest.read_text()), args.pdf_dir)]
+    if args.case:
+        available = {case["id"] for case, _, _ in frames}
+        if missing := set(args.case) - available:
+            parser.error(f"Unknown case IDs: {sorted(missing)}")
+        frames = [frame for frame in frames if frame[0]["id"] in args.case]
     if args.prepare_only:
         with args.output.open("x") as reports:
             for case, source, jpeg in frames:
                 row = case | {"source": source, "input_sha256": sha256(jpeg).hexdigest()}
                 reports.write(json.dumps(row, ensure_ascii=False) + "\n")
         return
-    base_url = args.ollama.rstrip("/")
+    model_digest = ollama_version = api_key = None
+    if args.backend == "a6api":
+        api_key = os.environ.get("A6API_API_KEY")
+        if not api_key or not args.model or not os.environ.get("A6API_BASE_URL"):
+            parser.error("A6API requires A6API_API_KEY, A6API_BASE_URL and --model.")
+        base_url = a6_endpoint(os.environ["A6API_BASE_URL"])
+        model = args.model
+    else:
+        base_url = args.ollama.rstrip("/")
+        model = args.model or "qwen3.5:4b"
     with httpx.Client(timeout=30, trust_env=False) as client, args.output.open("x") as reports:
-        version = client.get(base_url + "/api/version")
-        version.raise_for_status()
-        tags = client.get(base_url + "/api/tags")
-        tags.raise_for_status()
-        model_digest = next(entry["digest"] for entry in tags.json()["models"] if entry["name"] == args.model)
+        if args.backend == "ollama":
+            version = client.get(base_url + "/api/version")
+            version.raise_for_status()
+            ollama_version = version.json()["version"]
+            tags = client.get(base_url + "/api/tags")
+            tags.raise_for_status()
+            model_digest = next(entry["digest"] for entry in tags.json()["models"] if entry["name"] == model)
         for case, source, jpeg in frames:
             for variant in args.variants:
-                result = evaluate(client, base_url, args.model, variant, jpeg)
+                result = evaluate(client, base_url, model, variant, jpeg, a6_api_key=api_key)
                 row = case | {
                     "source": source,
                     "input_sha256": sha256(jpeg).hexdigest(),
                     "variant": variant,
-                    "model": args.model,
+                    "model": model,
+                    "backend": args.backend,
                     "model_digest": model_digest,
-                    "ollama_version": version.json()["version"],
+                    "ollama_version": ollama_version,
                 } | result
                 predicted = result.get("observation", {}).get("frame")
                 if "expected_frame" in case and variant in {"suitability", "suitability_joint"}:
