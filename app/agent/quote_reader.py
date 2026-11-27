@@ -463,7 +463,11 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
         return None
     def numbers(value):
         return {Decimal(n.replace(",", ".")) for n in re.findall(r"\d+(?:[.,]\d+)?", value)}
-    answer_numbers = numbers(selection.answer)
+    # The engine name comes from the selected vehicle. Its digits are not
+    # mechanical limits that the quoted operation must repeat.
+    answer_without_engine = re.sub(rf"(?<![\w-]){re.escape(engine)}(?![\w-]|\.\d)", " ", selection.answer,
+                                   flags=re.I)
+    answer_numbers = numbers(answer_without_engine)
     if answer_numbers - numbers(question + " " + quotes):
         return None
     # A fastener count on the page is not evidence for the number of tools needed.

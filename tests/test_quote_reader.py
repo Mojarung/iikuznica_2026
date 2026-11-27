@@ -138,6 +138,19 @@ def test_reader_rejects_new_numeric_claim_and_preserves_original_decimal():
             assert reply["evidence"][0]["quote"] == quote
 
 
+@pytest.mark.parametrize(("answer", "valid"), [
+    ("Для ЯМЗ-536 проверять при нагрузке 5 Н.", True),
+    ("Для ЯМЗ-536 проверять при нагрузке 536 Н.", False),
+    ("Для ЯМЗ-5366 проверять при нагрузке 5 Н.", False),
+])
+def test_reader_separates_the_selected_model_from_a_claimed_measurement(answer, valid):
+    engine = "ЯМЗ-536"
+    quote = "Проверять усилие при нагрузке 5 Н."
+    fragment = {"source_id": "id", "engine_scope": [engine], "text": quote}
+    selection = GroundedAnswer(answer=answer, passages=[{"fragment": 1, "quote": quote}])
+    assert bool(ground_answer(engine, "При какой нагрузке проверять?", [fragment], selection)) is valid
+
+
 @pytest.mark.parametrize("bounds", ["1,25–1,75", "от 1,25 до 1,75"])
 def test_returned_range_keeps_the_supported_upper_limit_when_synthesis_drops_it(bounds):
     engine = "ЯМЗ-536"

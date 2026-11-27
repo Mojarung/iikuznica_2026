@@ -32,6 +32,20 @@ def test_a_real_limit_cannot_be_assigned_to_the_other_valve():
     assert not scoped_norms_supported(question, wrong, engine)
 
 
+@pytest.mark.parametrize(("clause", "bound", "valid"), [
+    ("не ранее, чем через", "не менее", True),
+    ("не раньше чем через", "не более", False),
+    ("не позднее чем через", "не более", True),
+])
+def test_temporal_constraint_keeps_its_direction(clause, bound, valid):
+    engine = "ЯМЗ-536"
+    hit = {"source_id": "control", "manual_id": "yamz-536-re", "pdf_page": 164, "engine_scope": [engine],
+           "section": "Контроль уровня масла щупом",
+           "quote": f"Контроль осуществлять {clause} 15 минут после остановки двигателя."}
+    reply = {"text": f"Нужно выждать {bound} 15 минут после остановки двигателя.", "evidence": [hit]}
+    assert scoped_norms_supported("Какая выдержка нужна перед контролем уровня масла?", reply, engine) is valid
+
+
 def test_another_preheating_procedure_cannot_establish_gearbox_temperature():
     engine = "ЯМЗ-236М2"
     hit = {"source_id": "starting", "manual_id": "yamz-236-re", "pdf_page": 21, "engine_scope": [engine],

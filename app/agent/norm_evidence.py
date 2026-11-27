@@ -12,7 +12,9 @@ WORDS = {"один": 1, "одну": 1, "одной": 1, "два": 2, "две": 2
          "пять": 5, "пяти": 5, "десять": 10, "десяти": 10}
 NUMBER = rf"(?:(?:[−-]|минус\s+)?\d+(?:[.,]\d+)?|{'|'.join(WORDS)})"
 MEASURE = re.compile(
-    rf"(?<![\w.,])(?P<bound>не\s+(?:более|менее|выше|ниже)\s+)?(?P<first>{NUMBER})"
+    r"(?<![\w.,])(?:(?P<bound>не\s+(?:более|менее|выше|ниже))\s+|"
+    r"не\s+(?P<time_bound>ранее|раньше|позднее|позже)(?:,?\s+чем)?(?:\s+через)?\s+)?"
+    rf"(?P<first>{NUMBER})"
     rf"(?:\s*(?P<operator>[-–—…±∓\uf0b1]|\.\.\.|до)\s*(?P<last>{NUMBER}))?\s*"
     r"(?P<unit>кгс\s*[·⋅* .]?\s*м|н\s*[·⋅* .]?\s*м|об\s*/\s*мин|мин\s*(?:[-−]1|⁻¹)|"
     r"(?:[°º]\s*[сc]|градус\w*\s+цельсия)|мпа|кпа|мкм|ком|ом|бар|мм|см|кн|н|мв|в|(?-i:[КK])|мл|л|кг|%|"
@@ -77,6 +79,8 @@ def quantities(text):
             unit = "об/мин"
         operator = match["operator"]
         bound = match["bound"] and ("upper" if re.search("более|выше", match["bound"], re.I) else "lower")
+        if unit in {"мин", "с", "ч"} and match["time_bound"]:
+            bound = "upper" if match["time_bound"].casefold() in {"позднее", "позже"} else "lower"
         yield (number(match["first"]), number(match["last"]) if match["last"] else None,
                ("±" if operator in {"±", "∓", "\uf0b1"} else "range") if operator else bound, unit)
 
