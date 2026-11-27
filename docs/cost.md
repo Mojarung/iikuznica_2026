@@ -58,11 +58,12 @@ uv run --no-project python bench/cost.py --hardware-rub 120000 --months 36 --tic
 
 Для аренды замените параметры покупки и срока на `--hourly-rub` с полной ставкой узла из собственного договора. По умолчанию число подтверждений и доля дополнительных повторов равны нулю. Вывод JSON содержит время и распределённую сумму каждого шага, бюджетные варианты и индексацию.
 
-Для новых измерений используйте работающий Compose-стенд с сидированным парком, активным индексом, локальным Ollama и воркерами. Команда создаёт три учебных диалога и регистрирует одну учебную заявку в комплектном Mock ТОиР. Для дальнейших повторов необходима ещё одна подходящая учебная сессия F01 без заявки либо свежий учебный стенд. В команде укажите имя своего Compose-проекта.
+Для повторного замера конфигурации от 26 ноября используйте Compose-стенд с сидированным парком, активным индексом, локальным Ollama и воркерами. Команда запускает историческую Qwen3 0.6B и отключает читатель и модель контекста на время замера. Она создаёт три учебных диалога и регистрирует одну учебную заявку в комплектном Mock ТОиР. Для дальнейших повторов необходима ещё одна подходящая учебная сессия F01 без заявки либо свежий учебный стенд. В команде укажите имя своего Compose-проекта.
 
 ```powershell
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
-Get-Content -Raw -Encoding utf8 bench/measure_cost.py | docker compose -p mechanic-ui-review exec -T api python - --register-mock-ticket | Set-Content -Encoding utf8 measured.json
+docker compose -p mechanic-ui-review exec ollama ollama pull qwen3:0.6b
+Get-Content -Raw -Encoding utf8 bench/measure_cost.py | docker compose -p mechanic-ui-review exec -T -e LLM_MODEL=qwen3:0.6b -e READER_MODEL= -e DIALOG_CONTEXT_MODEL= api python - --register-mock-ticket | Set-Content -Encoding utf8 measured.json
 if ($LASTEXITCODE -ne 0) { throw "Замер не завершён" }
 uv run --no-project python bench/cost.py --sample measured.json --hardware-rub 120000 --months 36 --tickets 2 --repeat-share 0.1
 ```
