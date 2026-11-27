@@ -143,10 +143,12 @@ def followup_instruction(observation: PhotoObservation, result):
         return "Переснимите нижнюю часть насоса при хорошем освещении, чтобы было видно дренажное отверстие."
     if observation.view == "too_wide":
         return "Добавьте крупный кадр нижней части насоса с дренажным отверстием."
+    if observation.part == "other":
+        return ASSESSMENT_TEXT["other"]
+    if observation.view == "context_missing" or observation.part == "unknown":
+        return "Добавьте общий план насоса и участок, который показан на этом кадре."
     if isinstance(observation, GuidedPhotoObservation) and observation.drain_visibility == "unclear":
         return "По этому ракурсу дренаж не различим. " + RESHOOT_DRAIN
-    if observation.view == "context_missing" or observation.part != "possible_water_pump":
-        return "Добавьте общий план насоса и участок, который показан на этом кадре."
     finding = (result or {}).get("finding")
     if finding == "coolant_from_drain":
         return "Кадр сохранён вместе с вашим результатом проверки для ответственного механика."

@@ -10,10 +10,21 @@ from PIL import Image
 import pypdfium2 as pdfium
 import pytest
 
+from app.agent.photo_inspection import GuidedPhotoObservation, followup_instruction
 from eval.photo import vision_eval
 from app.config import A6_VISION_MODEL, A6_VISION_URL, Settings
 from app.integrations.vision import observe_photo
 from eval.photo.vision_eval import BASELINE, PhotoObservation, a6_endpoint, evaluate, prepare_images
+
+
+@pytest.mark.parametrize(("part", "expected"), [
+    ("other", "на фото другой узел"),
+    ("unknown", "Добавьте общий план насоса"),
+    ("possible_water_pump", "По этому ракурсу дренаж не различим"),
+])
+def test_followup_checks_the_part_before_recommending_a_drain_closeup(part, expected):
+    observation = GuidedPhotoObservation(view="local", part=part, trace="none", drain_visibility="unclear")
+    assert expected in followup_instruction(observation, None)
 
 
 def test_visual_cue_fixture_limits_output_to_visible_labels():
