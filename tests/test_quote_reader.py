@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -260,3 +262,38 @@ def test_recovery_uses_caption_to_prioritize_instruction_on_the_same_page():
                                 [wrong, caption, steps], GroundedAnswer(answer="", passages=[]),
                                 reconsider_sources=True)
     assert ranked[:2] == [caption, steps]
+
+
+def test_reader_preserves_original_question_in_synthesis_review_and_recovery():
+    engine = "ЯМЗ-536"
+    original = "На этой машине подшипник генератора уже точно менять?"
+    resolved = "Точно ли нужно менять подшипник генератора?"
+    quote = "При подтверждённом износе подшипник генератора требуется заменить."
+    shapes = []
+
+    def respond(request):
+        data = json.loads(request.content)
+        payload = json.loads(data["messages"][-1]["content"])
+        assert payload["question"] == original
+        assert payload["resolved_reference"] == resolved
+        assert "одной общей инструкции недостаточно" in data["messages"][0]["content"]
+        properties = data["format"]["properties"]
+        if "answer" in properties:
+            shapes.append("answer")
+            result = {"answer": quote, "passages": [{"fragment": 1, "quote": quote}]}
+        elif "verdict" in properties:
+            shapes.append("review")
+            result = {"verdict": "not_in_manual"}
+        else:
+            shapes.append("recovery")
+            result = {"citations": []}
+        return httpx.Response(200, json={"message": {"content": json.dumps(result)}})
+
+    fragment = {"source_id": "manual", "engine_scope": [engine], "text": quote}
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        answer, _ = quote_reader.read_quotes(
+            http, "http://reader.invalid", "fixture", engine, resolved, [fragment],
+            verify=True, original_question=original,
+        )
+    assert answer is None
+    assert shapes == ["answer", "review", "recovery"]
