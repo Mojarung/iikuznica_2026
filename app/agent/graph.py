@@ -19,6 +19,7 @@ from app.agent.evidence import (
     unusable_diagnosis_reason,
 )
 from app.agent.limitations import limitation_for
+from app.agent.norm_evidence import CRITICAL_REQUEST, named_component, quantities, scoped_norms_supported
 from app.agent.quote_reader import REFERENCE_IDENTITY, may_reference_position, read_quotes, reader_fragments
 from app.agent.refusal_reason import (
     disabled_duration_requirement, explain_missing_evidence, hot_adjustment_refusal, missing_manual_requirement, refusal_reason,
@@ -33,9 +34,15 @@ from app.knowledge.extract_norm import (
     extract_spring_dimensions_reply, extract_starter_specs_reply, positioned_parts_request,
 )
 from app.knowledge.procedure import procedure_reply
-from app.knowledge.retrieve import descriptive_table_answer, requested_manuals, topical_question
+from app.knowledge.retrieve import descriptive_table_answer, lexical_terms, requested_manuals, topical_question
 
 log = logging.getLogger("uvicorn.error").getChild("agent")
+SOURCE_WORDS = set(lexical_terms("вернуться покажи открой страницу ссылка откуда указан этот тот рабочая "
+                                "температура предыдущий ответ руководство допуск"))
+VALVE_SIDE_FOLLOWUP = re.compile(
+    r"^\s*(?:а\s+)?(?:у|для)\s+(впускн|выпускн)\w*(?:\s+клапан\w*)?"
+    r"(?:\s+(?:каки[её]\s+(?:цифры|значения)|какой\s+(?:размер|допуск)))?\s*[?.!]*$", re.I,
+)
 TICKET_REQUEST = re.compile(
     r"^(?:пожалуйста[, ]+|можно\s+(?:ли\s+)?)?(?:создай|создать|подготовь|подготовить|оформи|оформить|"
     r"сделай|сделать|составь|составить)\s+(?:мне\s+)?(?:черновик|заявку)"
@@ -191,6 +198,8 @@ class Agent:
         elif DIAGNOSIS_REQUEST.search(question):
             requested = "diagnose"
         if requested == "search_manuals":
+            if NEW_TOPIC.search(question) and not SOURCE_REQUEST.search(question):
+                return {"tool": "search_manuals", "search_question": question}
             topics = topics_from_history(state.get("dialog_messages", []), state["engine"])
             route = self.open_dialog_source(state, topics)
             if not route and topics and not requested_manuals(question):
@@ -200,6 +209,17 @@ class Agent:
                              "reply": {"kind": "evidence", "text": text, "evidence": sources}}
                     if topics[0].manual_ids is not None:
                         route["context_manual_ids"] = sorted(topics[0].manual_ids)
+            if not route and topics and (side := VALVE_SIDE_FOLLOWUP.fullmatch(question)):
+                topic = topics[0]
+                sides = set(re.findall(r"\b(?:впускн|выпускн)\w*(?=\s+клапан\w*)", topic.question, re.I))
+                if len(sides) == 1:
+                    original_side, = sides
+                    query = re.sub(r"\b" + re.escape(original_side) + r"\b",
+                                   side[1].lower() + "ых", topic.question, flags=re.I)
+                    route = {"tool": "search_manuals", "search_question": query,
+                             "context_question": topic.question, "context_evidence": topic.evidence}
+                    if topic.manual_ids is not None:
+                        route["context_manual_ids"] = sorted(topic.manual_ids)
             route = route or self.route_conversation(state) or self.route_with_context(state)
             if route:
                 return route
@@ -220,11 +240,18 @@ class Agent:
         if not topics:
             return None
         topic = topics[0]
+        subject = set(lexical_terms(question)) - SOURCE_WORDS
+        scores = [len(subject.intersection(lexical_terms(item.question))) for item in topics]
+        best = max(scores)
+        named_topic = best >= 2 and scores.count(best) == 1
+        if named_topic:
+            topic = topics[scores.index(best)]
         last_user = next((message["text"] for message in reversed(messages) if message["role"] == "user"), "")
         named = NAMED_SOURCE_TOPIC.search(question)
         topic_text = " ".join([topic.question, *(hit.get("quote", "") for hit in topic.evidence)])
-        if (NEW_TOPIC.search(last_user) and not topic.question.startswith(last_user[:80])) or (
-            named and not re.search(r"\b" + re.escape(named[1][:5]), topic_text, re.I)
+        if not named_topic and (
+            (NEW_TOPIC.search(last_user) and not topic.question.startswith(last_user[:80]))
+            or (named and not re.search(r"\b" + re.escape(named[1][:5]), topic_text, re.I))
         ):
             return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [],
                     "text": "Для указанной темы нет подтверждённой страницы. Уточните, по какому узлу нужна ссылка."}}
@@ -401,7 +428,9 @@ class Agent:
         if not automatic and state.get("context_question") and not state.get("context_source_lookup"):
             # Use resolved references to find sources. Judge the answer against the user's actual request.
             question = state["question"]
-        if not automatic and (requirement := disabled_duration_requirement(search_question)):
+        if not automatic and (requirement := (
+            disabled_duration_requirement(question) or disabled_duration_requirement(search_question)
+        )):
             return {"reply": {"kind": "evidence", "text": requirement, "evidence": []}}
         start = perf_counter()
         try:
@@ -419,6 +448,55 @@ class Agent:
             return {"reply": conflict}
         if not automatic and (catalogue := conditional_catalogue_reply(state["engine"], question, candidates)):
             return {"reply": catalogue}
+        deadline = start + 25
+        reply = self.answer_manuals(state, question, candidates, automatic, deadline)
+        critical = (not automatic and (CRITICAL_REQUEST.search(search_question)
+                                       or any(quantities(reply["text"]))))
+        if critical and reply["kind"] != "error" and (
+            reply["text"].startswith(NO_EVIDENCE)
+            or not scoped_norms_supported(question, reply, state["engine"], context=search_question)
+        ):
+            if deadline - perf_counter() >= 2:
+                try:
+                    found = self.knowledge.search(state["fleet_id"], state["engine"], search_question, limit=12, **scope)
+                except Exception as exc:
+                    log.warning("manual_retry_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
+                    found = []
+                known = {hit["source_id"] for hit in candidates}
+                new = [hit for hit in found if hit["source_id"] not in known]
+                log.info("manual_retry trace_id=%s new_sources=%d", state.get("trace_id"), len(new))
+                if new:
+                    retry = self.answer_manuals(state, question, [*new, *found], automatic, deadline, retry=True)
+                    if (retry["kind"] != "error" and not retry["text"].startswith(NO_EVIDENCE)
+                            and scoped_norms_supported(question, retry, state["engine"], context=search_question)):
+                        reply = retry
+                    else:
+                        reply = {"kind": "evidence", "text": NO_EVIDENCE, "evidence": []}
+            if not scoped_norms_supported(question, reply, state["engine"], context=search_question):
+                reply = {"kind": "evidence", "text": NO_EVIDENCE, "evidence": []}
+        if not automatic and reply["text"].startswith(NO_EVIDENCE):
+            reason = refusal_reason(state["question"]) or missing_manual_requirement(search_question)
+            remaining = min(5.0, deadline - perf_counter())
+            if not reason and remaining >= 1:
+                reason = self.explain_missing_evidence(state["question"], remaining, state.get("trace_id"))
+            if not reason and critical:
+                manuals = state.get("context_manual_ids", requested_manuals(search_question))
+                document = next(iter(manuals), None) if manuals and len(manuals) == 1 else None
+                title = MANUALS[document].designation if document in MANUALS else "руководство изготовителя"
+                reason = (NO_EVIDENCE + f" Нужна страница из документа «{title}» для двигателя {state['engine']} "
+                          "с нормой для этого узла и указанного режима. Если нужен фактический результат, "
+                          "возьмите протокол измерения с единицей, режимом и датой проверки.")
+            return {"reply": {"kind": "evidence", "text": reason or NO_EVIDENCE, "evidence": []}}
+        if not automatic and reply.get("evidence") and diagnosis.get("status") in {"normal", "check_failed"}:
+            reply["text"] = "Справка по руководству. " + reply["text"]
+        return {"reply": reply}
+
+    def answer_manuals(self, state, question, candidates, automatic, deadline, *, retry=False):
+        component = named_component(state.get("search_question") or question) if not automatic else None
+        if component:
+            candidates = [hit for hit in candidates if not hit.get("verified") or component.search(
+                hit.get("section", "") + "\n" + hit.get("text", "")
+            )]
         reply = make_reply(state["engine"], candidates, question, automatic)
         parts = question_parts(question) if not automatic else []
         if parts and any(covers_reviewed_compound(hit, question) for hit in reply["evidence"]):
@@ -433,10 +511,10 @@ class Agent:
                             type(exc).__name__)
         if part_table:
             table_reply = extract_positioned_parts_reply(state["engine"], question, candidates, part_table)
-            return {"reply": table_reply or {"kind": "evidence", "evidence": [], "text": (
+            return table_reply or {"kind": "evidence", "evidence": [], "text": (
                 "Не удалось подтвердить одновременно позиции, номера деталей и количества для этой операции. "
-                "Нужна таблица запасных частей в ремонтной карте указанной операции и модификации.")}}
-        part_replies = self.answer_parts(state, parts, candidates, question, reply) if parts else []
+                "Нужна таблица запасных частей в ремонтной карте указанной операции и модификации.")}
+        part_replies = self.answer_parts(state, parts, candidates, question, reply) if parts and not retry else []
         compound = combine_answers(part_replies)
         if compound and all(part_replies):
             reply = compound
@@ -448,20 +526,11 @@ class Agent:
                        or extract_fuel_rail_catalogue_reply(state["engine"], question, candidates)
                        or extract_norm_reply(state["engine"], question, candidates)
                        or procedure_reply(state["engine"], question, candidates)
-                       or self.pick_excerpt(state, question, candidates))
+                       or self.pick_excerpt(state, question, candidates, timeout=min(20, deadline - perf_counter())))
             if excerpt and excerpt.get("kind") == "error" and (compound or reply.get("subject")):
                 excerpt = None
             reply = excerpt or compound or reply
-        if not automatic and reply["text"].startswith(NO_EVIDENCE):
-            # A related manual page cannot establish an instance-specific fact.
-            reason = refusal_reason(state["question"]) or missing_manual_requirement(question)
-            remaining = min(5.0, 25.0 - (perf_counter() - start))
-            if not reason and remaining >= 1:
-                reason = self.explain_missing_evidence(state["question"], remaining, state.get("trace_id"))
-            return {"reply": {"kind": "evidence", "text": reason or NO_EVIDENCE, "evidence": []}}
-        if not automatic and reply.get("evidence") and diagnosis.get("status") in {"normal", "check_failed"}:
-            reply["text"] = "Справка по руководству. " + reply["text"]
-        return {"reply": reply}
+        return reply
 
     def explain_missing_evidence(self, question, timeout, trace):
         if not self.settings.reader_model or not self.model_slots.acquire(blocking=False):
@@ -520,7 +589,7 @@ class Agent:
             ) else None)
         return replies
 
-    def pick_excerpt(self, state: Turn, question: str, candidates: list[dict]) -> dict | None:
+    def pick_excerpt(self, state: Turn, question: str, candidates: list[dict], *, timeout=20) -> dict | None:
         start = perf_counter()
         choices = [
             item for item in candidates if item.get("quality") == "text_layer"
@@ -539,7 +608,7 @@ class Agent:
                 log.info("excerpt_selected trace_id=%s method=position", trace)
                 return best
         if self.settings.reader_model:
-            if not self.model_slots.acquire(blocking=False):
+            if timeout <= 0 or not self.model_slots.acquire(blocking=False):
                 return None
             try:
                 search_question = (state.get("search_question") or question) if state.get("context_question") else question
@@ -558,7 +627,8 @@ class Agent:
                     return None
                 reply, details = read_quotes(
                     self.text_http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
-                    self.settings.reader_model, state["engine"], search_question, fragments, verify=True, timeout=20, original_question=question,
+                    self.settings.reader_model, state["engine"], search_question, fragments, verify=True,
+                    timeout=timeout, original_question=question,
                 )
                 log.info("manual_reader trace_id=%s elapsed_ms=%s accepted=%s", state.get("trace_id"),
                          details["elapsed_ms"], bool(reply))

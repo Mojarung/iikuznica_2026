@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.chat_completion import request_structured
+from app.agent.norm_evidence import modes
 from app.knowledge.retrieve import lexical_terms, requested_manuals
 
 
@@ -46,7 +47,7 @@ class Topic:
 
 
 AMOUNT = r"(?:\d{1,4}(?:[.,]\d+)?|четыре|пять|сорок)"
-UNIT = r"(?:мм|%|процент\w*|минут\w*|час\w*|°\s*[cс]|градус\w*)"
+UNIT = r"(?:мм|%|процент\w*|минут\w*|час\w*|[°º]\s*[cс]|градус\w*)"
 MEASURE = re.compile(rf"(?<![\d.,])({AMOUNT})\s*({UNIT})(?![\w%])", re.I)
 RANGE = re.compile(rf"(?<![\d.,])({AMOUNT})(?:\s*[-–…]\s*|\s+до\s+)({AMOUNT})\s*({UNIT})(?![\w%])", re.I)
 MINIMUM = re.compile(rf"(не (?:менее|раньше|ранее)(?:,? чем)?(?: через)?)\s+({AMOUNT})\s*({UNIT})(?![\w%])", re.I)
@@ -97,7 +98,7 @@ def _unit(value):
     normalized = value.casefold()
     if normalized.startswith(("процент", "%")):
         return "%"
-    if normalized.startswith(("градус", "°")):
+    if normalized.startswith(("градус", "°", "º")):
         return "°С"
     if normalized.startswith("час"):
         return "ч"
@@ -139,8 +140,17 @@ def checked_followup(question, topic: Topic) -> tuple[str, list[dict]] | None:
     raw, unit = quantities[0]
     unit = _unit(unit)
     limits = {}
+    valve_side = re.search(r"\b(?:у|для)\s+(впускн|выпускн)\w*\b", question, re.I)
+    requested_modes = modes(question)
     for hit in topic.evidence:
         quote = " ".join((hit.get("quote") or hit.get("text") or "").split())
+        if any(not needed <= recorded for needed, recorded in zip(requested_modes, modes(quote), strict=True)):
+            continue
+        if valve_side:
+            rows = re.split(r"(?=\b(?:для|у)\s+(?:впускн|выпускн)\w*)", quote, flags=re.I)
+            quote = " ".join(row for row in rows if re.match(
+                rf"\b(?:для|у)\s+{valve_side[1]}\w*", row, re.I
+            ))
         for match in RANGE.finditer(quote):
             if _unit(match[3]) == unit:
                 limits.setdefault((_amount(match[1]), _amount(match[2])), hit)
@@ -185,11 +195,28 @@ def topics_from_history(messages, engine):
         manual_ids = message.get("context_manual_ids")
         if manual_ids is None:
             manual_ids = requested_manuals(question) or requested_manuals(previous_question)
-        source = evidence[0]
-        key = (source.get("manual_id"), source.get("section"), source.get("pdf_page"))
-        topics = [(saved, topic) for saved, topic in topics if saved != key]
         scope = None if manual_ids is None else frozenset(manual_ids)
-        topics.append((key, Topic(previous_question[:400], evidence, message.get("subject"), scope)))
+        source = evidence[0]
+        key = (source.get("manual_id"), source.get("pdf_page"), source.get("source_sha256"))
+        prior = next((topic for _, topic in reversed(topics)
+                      if topic.question == previous_question[:400] and topic.manual_ids == scope), None)
+        if prior:
+            # A follow-up may cite only the timing clause of the same page.
+            # Keep its earlier range available for the next turn.
+            merged = []
+            for hit in [*prior.evidence, *evidence]:
+                quote = " ".join(hit.get("quote", "").split())
+                same = [(index, " ".join(saved.get("quote", "").split())) for index, saved in enumerate(merged)
+                        if saved["source_id"] == hit["source_id"]]
+                if any(quote in saved_quote for _, saved_quote in same):
+                    continue
+                replaced = {index for index, saved_quote in same if saved_quote in quote}
+                merged = [saved for index, saved in enumerate(merged) if index not in replaced]
+                merged.append(hit)
+            evidence = merged[-8:]
+        topics = [(saved, topic) for saved, topic in topics if saved != key and topic is not prior]
+        subject = message.get("subject") or (prior.subject if prior else None)
+        topics.append((key, Topic(previous_question[:400], evidence, subject, scope)))
     return [topic for _, topic in reversed(topics[-3:])]
 
 
