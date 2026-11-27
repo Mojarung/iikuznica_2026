@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agent.chat_completion import BlockedCompletion
 from app.agent.dialog_context import (
     bind_comparison, checked_followup, conversation_action, decide, literals, previous_reference, topics_from_history,
 )
@@ -660,6 +661,12 @@ class Agent:
                 log.info("manual_reader trace_id=%s elapsed_ms=%s accepted=%s", state.get("trace_id"),
                          details["elapsed_ms"], bool(reply))
                 return reply
+            except BlockedCompletion:
+                log.info("manual_reader_blocked trace_id=%s", state.get("trace_id"))
+                return {"kind": "error", "evidence": [], "text": (
+                    "Провайдер модели отклонил запрос. Сверьте вопрос с руководством к выбранному двигателю "
+                    "или передайте его ответственному механику."
+                )}
             except httpx.TimeoutException:
                 log.warning("manual_reader_unavailable trace_id=%s error=Timeout", state.get("trace_id"))
                 return {"kind": "error", "evidence": [],

@@ -12,6 +12,10 @@ COMPLETIONS = "https://api.giga.chat/v1/chat/completions"
 log = logging.getLogger("uvicorn.error").getChild("text_completion")
 
 
+class BlockedCompletion(ValueError):
+    pass
+
+
 class GigaChat:
     def __init__(self, credentials: str, scope: str, ca_pem: str | None = None, *, http=None):
         if not credentials:
@@ -84,6 +88,8 @@ def decode_completion(response, model, schema):
     log.info("usage model=%s prompt=%s completion=%s total=%s schema=%s finish=%s", model,
              usage.get("prompt_tokens"), usage.get("completion_tokens"), usage.get("total_tokens"),
              schema.__name__, choice.get("finish_reason"))
+    if choice.get("finish_reason") == "blacklist":
+        raise BlockedCompletion("GigaChat blocked the completion")
     content = (choice.get("message") or {}).get("content")
     if not isinstance(content, str):
         raise ValueError("Completion response has no structured text")

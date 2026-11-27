@@ -6,7 +6,7 @@ from typing import Literal
 from time import perf_counter
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.agent.chat_completion import request_structured
 from app.agent.dialog_context import NUMBER_WORDS
@@ -330,7 +330,11 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
         reply = render_selection(engine, question, fragments, selection)
         review = None
     else:
-        selection = ask(GroundedAnswer, answer_prompt, payload, 850)
+        try:
+            selection = ask(GroundedAnswer, answer_prompt, payload, 850)
+        except ValidationError:
+            # A malformed draft can still be recovered by selecting PDF lines below.
+            selection = GroundedAnswer(answer="", passages=[])
         if re.search(r"(?:не (?:указан\w*|приведен\w*|найден\w*)|отсутству\w*)\s+"
                      r"(?:в (?:предоставлен\w*|руководств\w*|данн\w*|привед[её]н\w*)|точн\w* данн\w*)",
                      selection.answer, re.I):
