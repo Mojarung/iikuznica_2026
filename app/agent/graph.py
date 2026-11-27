@@ -9,7 +9,9 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agent.dialog_context import checked_followup, conversation_action, decide, literals, previous_reference, topics_from_history
+from app.agent.dialog_context import (
+    bind_comparison, checked_followup, conversation_action, decide, literals, previous_reference, topics_from_history,
+)
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
     VALVE_TIMING_CLAUSE, ReferenceChoice, cited_excerpt,
@@ -203,7 +205,7 @@ class Agent:
             topics = topics_from_history(state.get("dialog_messages", []), state["engine"])
             route = self.open_dialog_source(state, topics)
             if not route and topics and not requested_manuals(question):
-                if checked := checked_followup(question, topics[0]):
+                if checked := checked_followup(question, topics[0], self.comparison_binding):
                     text, sources = checked
                     route = {"tool": "refuse", "context_question": topics[0].question,
                              "reply": {"kind": "evidence", "text": text, "evidence": sources}}
@@ -288,6 +290,19 @@ class Agent:
                 "kind": "conversation", "evidence": [], "text": CONVERSATION_REPLIES[action],
             }}
         return None
+
+    def comparison_binding(self, question, previous, source):
+        model = self.settings.dialog_context_model
+        if not model or not self.model_slots.acquire(blocking=False):
+            return None
+        base = self.settings.reader_base_url or self.settings.llm_base_url or "http://127.0.0.1:11434"
+        try:
+            return bind_comparison(self.text_http, base, model, question, previous, source)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.info("comparison_binding_unavailable error=%s", type(exc).__name__)
+            return None
+        finally:
+            self.model_slots.release()
 
     def route_with_context(self, state: Turn) -> dict | None:
         model = self.settings.dialog_context_model

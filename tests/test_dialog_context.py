@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from app.agent.dialog_context import Topic, checked_followup, literals, topics_from_history
+from app.agent.dialog_context import ComparisonBinding, Topic, checked_followup, literals, topics_from_history
 from app.agent.evidence import VALVE_CLEARANCE
 from app.agent import graph as agent_graph
 from app.agent.graph import Agent
@@ -23,20 +23,24 @@ HISTORY = [
 ]
 
 
+def same_measurement(*_):
+    return ComparisonBinding(relation="applies", reading=1)
+
+
 def test_numeric_follow_up_compares_the_reported_value_against_the_cited_range():
     source = SOURCE | {"quote": "Зазор между электродами свечи 0,70–0,85 мм."}
     topic = Topic("Какой зазор свечи указан?", [source], None)
-    answer, evidence = checked_followup("В записи 1,00 мм. Это внутри диапазона?", topic)
+    answer, evidence = checked_followup("В записи 1,00 мм. Это внутри диапазона?", topic, same_measurement)
     assert "1,00 мм выше указанного верхнего предела" in answer
     assert evidence == [source]
-    assert checked_followup("В записи 1,00 см. Это внутри диапазона?", topic) is None
+    assert checked_followup("В записи 1,00 см. Это внутри диапазона?", topic, same_measurement) is None
 
 
 @pytest.mark.parametrize("reading", ["-0,75", "−0,75", "− 0,75", "минус 0,75"])
 def test_negative_measurement_is_not_compared_as_positive(reading):
     source = SOURCE | {"quote": "Зазор между электродами свечи 0,70–0,85 мм."}
     topic = Topic("Какой зазор свечи указан?", [source], None)
-    answer, evidence = checked_followup(f"Повторный замер {reading} мм. Это внутри диапазона?", topic)
+    answer, evidence = checked_followup(f"Повторный замер {reading} мм. Это внутри диапазона?", topic, same_measurement)
     assert "-0,75 мм ниже указанного минимума" in answer
     assert evidence == [source]
 
@@ -44,7 +48,35 @@ def test_negative_measurement_is_not_compared_as_positive(reading):
 def test_measured_interval_is_not_compared_as_one_signed_value():
     source = SOURCE | {"quote": "Зазор между электродами свечи 0,70–0,85 мм."}
     topic = Topic("Какой зазор свечи указан?", [source], None)
-    assert checked_followup("Получилось 0,60 - 0,80 мм. Это внутри диапазона?", topic) is None
+    assert checked_followup("Получилось 0,60 - 0,80 мм. Это внутри диапазона?", topic, same_measurement) is None
+
+
+def test_comparison_requires_binding_even_when_units_match():
+    source = SOURCE | {"quote": "Ресурс после капитального ремонта не менее 80% от ресурса нового двигателя."}
+    topic = Topic("Какой ресурс нужен после ремонта?", [source], None)
+    question = "КПД 79 процентов соответствует минимуму?"
+    assert checked_followup(question, topic) is None
+    def classify(current, previous, norm):
+        assert current == "КПД [замер 1] процентов соответствует минимуму?"
+        assert previous == topic.question
+        assert norm == "Ресурс после капитального ремонта не менее [предел]% от ресурса нового двигателя."
+        return ComparisonBinding(relation="different_parameter", reading=0)
+    answer, evidence = checked_followup(question, topic, classify)
+    assert "другому параметру" in answer
+    assert evidence == [source]
+
+
+def test_comparison_selects_corrected_reading_and_keeps_other_conditions_visible():
+    source = SOURCE | {"quote": "Для проверки уровня масла ждать не ранее чем через 15 минут после остановки. "
+                                "Перед пуском рекомендуется выдержка 8 часов."}
+    topic = Topic("Когда проверять масло?", [source], None)
+    question = "Поправка: до остановки прошло 14 минут, после неё 16 минут. Этого достаточно?"
+    def classify(current, _, norm):
+        assert current == "Поправка: до остановки прошло [замер 1] минут, после неё [замер 2] минут. Этого достаточно?"
+        assert "8 часов" in norm and "15 минут" not in norm
+        return ComparisonBinding(relation="applies", reading=2)
+    answer, _ = checked_followup(question, topic, classify)
+    assert "16 мин соответствует указанному минимуму" in answer
 
 
 def test_source_request_does_not_reopen_a_page_for_the_previous_subject():
@@ -161,7 +193,7 @@ def test_cooling_comparison_accepts_the_pdf_degree_glyph_and_answers_directly():
     messages = [{"role": "user", "text": question},
                 {"role": "assistant", "kind": "evidence", "evidence": [evidence]}]
     topic, = topics_from_history(messages, "ЯМЗ-536")
-    text, sources = checked_followup("А 80 градусов внутри этого диапазона?", topic)
+    text, sources = checked_followup("А 80 градусов внутри этого диапазона?", topic, same_measurement)
     assert "80 °С" in text and "входит в указанный диапазон" in text and sources == [evidence]
 
 
