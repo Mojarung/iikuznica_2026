@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from langgraph.checkpoint.postgres import PostgresSaver
 
+from app.agent.chat_completion import GigaChat
 from app.agent.graph import Agent
 from app.api import fleet, photos, sessions, tickets
 from app.config import Settings
@@ -28,12 +29,17 @@ def create_app(settings=None, *, pool=None, knowledge=None, http=None, vision_ht
         db_pool = pool or open_pool(settings)
         upstream = http or httpx.Client(trust_env=False)
         vision = vision_http
+        text_client = None
         if knowledge is None:
             from app.knowledge.retrieve import Knowledge
             app.state.knowledge = Knowledge(settings)
         else:
             app.state.knowledge = knowledge
         try:
+            if settings.reader_provider == "gigachat":
+                text_client = GigaChat(settings.gigachat_credentials, settings.gigachat_scope, settings.gigachat_ca_pem)
+            elif settings.reader_provider != "ollama":
+                raise ValueError("READER_PROVIDER must be ollama or gigachat")
             if pool is None:
                 db_pool.open(wait=True)
                 bootstrap(db_pool)
@@ -46,12 +52,14 @@ def create_app(settings=None, *, pool=None, knowledge=None, http=None, vision_ht
                 finally:
                     conn.execute("SELECT pg_advisory_unlock(12126265)")
             app.state.pool = db_pool
-            app.state.agent = Agent(settings, upstream, app.state.knowledge, checkpoint)
+            app.state.agent = Agent(settings, upstream, app.state.knowledge, checkpoint, text_http=text_client)
             if settings.photo_chat_enabled and not settings.photo_chat_manual_only and vision is None:
                 vision = httpx.AsyncClient(trust_env=False)
             app.state.vision_http = vision
             yield
         finally:
+            if text_client is not None:
+                text_client.close()
             if vision_http is None and vision is not None:
                 await vision.aclose()
             if http is None:
