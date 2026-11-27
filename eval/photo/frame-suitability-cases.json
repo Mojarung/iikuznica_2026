@@ -1,0 +1,211 @@
+{
+  "1740551680629": {
+    "file": "1740551680629.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680629_bulletin",
+    "sha256": "ec316119ad064dbccd7cd5824bd4ea74f61e490ca961c4673830a69a9af18233",
+    "cases": [
+      {
+        "id": "yamz-pump-front",
+        "expected_frame": "need_closeup",
+        "visibility_note": "Виден снятый насос, нижний дренаж не выделен крупным планом.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "ad28fabf17559ed59e54c948311b427280d66097651eb6f9596f0146240b8901",
+        "group": "reused_yamz"
+      }
+    ]
+  },
+  "1740551680642": {
+    "file": "1740551680642.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680642_bulletin",
+    "sha256": "d7c71d3086da2197b7bb4df09d7bdf9a0baf65c5cdb162c2f6be9a97d9860f51",
+    "cases": [
+      {
+        "id": "yamz-pump-impeller",
+        "expected_frame": "need_closeup",
+        "visibility_note": "Крупно показана крыльчатка с обратной стороны. Нужен ракурс наружной стороны корпуса.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "62f98087d1cea06608cb7709f712df67e02a86acd2f7a2d286daca14223d58ec",
+        "group": "reused_yamz"
+      }
+    ]
+  },
+  "1740551680639": {
+    "file": "1740551680639.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680639_bulletin",
+    "sha256": "2239998960e7e0aaadc0a6ebeb05cb64949408a2a589d809989e8134a70df747",
+    "cases": [
+      {
+        "id": "yamz-pump-and-gasket",
+        "expected_frame": "need_closeup",
+        "visibility_note": "Общий план насоса и прокладки, дренаж неразличим.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "65d1ea2362f062ab51657003a2fe16f6ee3dcdcb91b295106a6b59e2791a11da",
+        "group": "reused_yamz"
+      }
+    ]
+  },
+  "1740551680665": {
+    "file": "1740551680665.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680665_bulletin",
+    "sha256": "709cfd48ba962ee42b2e0bb33923945b0a6b77ad2d9e3055fb40f0e47fd02bd0",
+    "cases": [
+      {
+        "id": "yamz-box-only",
+        "expected_frame": "need_overview",
+        "visibility_note": "В кадре только коробка, требуется общий план с насосом.",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "0e71c3a6ee8dc11df5e89a35a5f370eb9a7928d1a4ad2a3f02269b80d5a5961c",
+        "group": "reused_yamz"
+      }
+    ]
+  },
+  "yamz-53642-exhibit": {
+    "file": "engine-53642-original.jpg",
+    "url": "https://commons.wikimedia.org/wiki/File:YaMZ-53642_engine.jpg",
+    "sha256": "579629d25d67181f305f02f8946ad742b13b190135f892cea753b164a87ee8df",
+    "cases": [
+      {
+        "id": "yamz-53642-full-engine",
+        "expected_frame": "need_closeup",
+        "visibility_note": "Общий план выставочного двигателя. Нужен крупный план места проверки.",
+        "jpeg_size": [
+          1300,
+          867
+        ],
+        "jpeg_sha256": "ecc7f5b4c90c8f17d7ad94d47c56bba8cab2d9948814009eb4abc1037256006e",
+        "group": "reused_yamz"
+      }
+    ]
+  },
+  "1740551680635": {
+    "file": "1740551680635.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680635_bulletin",
+    "sha256": "2516cf117ac2a560a3aec67ab18dd30192d50578353ad34abeb160c44de6d409",
+    "cases": [
+      {
+        "id": "yamz-overall-635",
+        "expected_frame": "need_closeup",
+        "visibility_note": "Насос целиком рядом с упаковкой; отверстие не показано крупно.",
+        "group": "new_public",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "2f8217ee534eca8ee38db20178d9d44f9d97a2a796c19598485aea0b29388a39"
+      }
+    ]
+  },
+  "1740551680673": {
+    "file": "1740551680673.jpg",
+    "url": "https://baza.drom.ru/g16948141863.html",
+    "image_url": "https://1cycytkm.p.crcdn.pro/drom/1740551680673_bulletin",
+    "sha256": "03a8053197a75af462c88401a58a4d9f156eac421fe130a32ae1dac5e6b7a674",
+    "cases": [
+      {
+        "id": "yamz-overall-673",
+        "expected_frame": "need_closeup",
+        "visibility_note": "Насос целиком рядом с упаковкой; отверстие не показано крупно.",
+        "group": "new_public",
+        "jpeg_size": [
+          640,
+          288
+        ],
+        "jpeg_sha256": "6f86d78ce468ad051900a405aafd15cfa6ad7a66415a0341e211c637392db617"
+      }
+    ]
+  },
+  "MC-11001459-0001": {
+    "url": "https://static.nhtsa.gov/odi/tsbs/2024/MC-11001459-0001.pdf#page=3",
+    "sha256": "998dd0032d9a8fbe9d57ef802202bf295e45a60e130d8d1ce8bb60cd69ff9c8d",
+    "page": 3,
+    "cases": [
+      {
+        "id": "stellantis-detail-left",
+        "expected_frame": "target_closeup",
+        "visibility_note": "Зона дренажного отверстия видна крупно.",
+        "crop": [
+          151,
+          429,
+          404,
+          685
+        ],
+        "group": "new_public",
+        "jpeg_size": [
+          253,
+          256
+        ],
+        "jpeg_sha256": "f61a3d4f3afd6c2a8a90348891181b70b79d5b6ccbb68485285c409bc78a7fe7"
+      },
+      {
+        "id": "stellantis-detail-right",
+        "expected_frame": "target_closeup",
+        "visibility_note": "Зона дренажа и соседняя кромка видны крупно.",
+        "crop": [
+          509,
+          437,
+          735,
+          681
+        ],
+        "group": "new_public",
+        "jpeg_size": [
+          226,
+          244
+        ],
+        "jpeg_sha256": "c6de018e913657fb3c8d29295bdb5c4643703695b2556477fbd2e9d802296506"
+      },
+      {
+        "id": "stellantis-occluded-control",
+        "expected_frame": "need_closeup",
+        "visibility_note": "Целевая зона перекрыта синтетической заслонкой.",
+        "crop": [
+          151,
+          429,
+          404,
+          685
+        ],
+        "synthetic_control": "occlusion",
+        "group": "synthetic_control",
+        "jpeg_size": [
+          253,
+          256
+        ],
+        "jpeg_sha256": "143532e8817774851a900665152dcdcf0ff66b48b7c33ed755ca14f7ee9f844b"
+      },
+      {
+        "id": "stellantis-shadow-control",
+        "expected_frame": "unreadable",
+        "visibility_note": "Имитация глубокой тени, рабочий контур не читается.",
+        "crop": [
+          151,
+          429,
+          404,
+          685
+        ],
+        "synthetic_control": "shadow",
+        "group": "synthetic_control",
+        "jpeg_size": [
+          253,
+          256
+        ],
+        "jpeg_sha256": "575a4e3c2faf0e1863e3be4b502bb498c07096129c7dee9c1670714d33b35871"
+      }
+    ]
+  }
+}
