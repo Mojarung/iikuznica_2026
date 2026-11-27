@@ -104,9 +104,10 @@ class Turn(TypedDict, total=False):
 
 
 class Agent:
-    def __init__(self, settings, http, knowledge, checkpointer=None):
+    def __init__(self, settings, http, knowledge, checkpointer=None, *, text_http=None):
         self.settings = settings
         self.http = http
+        self.text_http = text_http if text_http is not None else http
         self.knowledge = knowledge
         self.selector = build_selector(settings)
         citation_model = build_model(settings, timeout=3)
@@ -244,7 +245,7 @@ class Agent:
             return None
         base = self.settings.reader_base_url or self.settings.llm_base_url or "http://127.0.0.1:11434"
         try:
-            action = conversation_action(self.http, base, model, state["question"])
+            action = conversation_action(self.text_http, base, model, state["question"])
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             log.info("conversation_route_unavailable trace_id=%s error=%s",
                      state.get("trace_id"), type(exc).__name__)
@@ -269,11 +270,11 @@ class Agent:
         question = state["question"]
         try:
             context_deadline = perf_counter() + 10
-            decision = decide(self.http, base, model, question, topics)
+            decision = decide(self.text_http, base, model, question, topics)
             remaining = context_deadline - perf_counter()
             fallback = None
             if decision.mode == "standalone" and remaining >= 1:
-                fallback = previous_reference(self.http, base, model, question, topics, timeout=remaining)
+                fallback = previous_reference(self.text_http, base, model, question, topics, timeout=remaining)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             log.info("dialog_context_unavailable trace_id=%s error=%s", state.get("trace_id"), type(exc).__name__)
             return None
@@ -460,7 +461,7 @@ class Agent:
             return None
         try:
             return explain_missing_evidence(
-                self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
+                self.text_http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
                 self.settings.reader_model, question, timeout,
             )
         except (ValueError, KeyError, httpx.HTTPError) as exc:
@@ -549,7 +550,7 @@ class Agent:
                 if not fragments:
                     return None
                 reply, details = read_quotes(
-                    self.http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
+                    self.text_http, self.settings.reader_base_url or self.settings.llm_base_url or "http://localhost:11434",
                     self.settings.reader_model, state["engine"], search_question, fragments, verify=True, timeout=20, original_question=question,
                 )
                 log.info("manual_reader trace_id=%s elapsed_ms=%s accepted=%s", state.get("trace_id"),

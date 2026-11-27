@@ -10,6 +10,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent.chat_completion import request_structured
 from app.knowledge.retrieve import lexical_terms, requested_manuals
 
 
@@ -316,18 +317,8 @@ def conversation_action(http, base_url, model, question):
 
 
 def structured_turn(http, base_url, model, schema, prompt, data, *, num_predict, timeout):
-    result = http.post(
-        f"{base_url.rstrip('/')}/api/chat",
-        timeout=timeout,
-        json={
-            "model": model, "stream": False, "think": False, "format": schema.model_json_schema(),
-            # Match the manual reader so Ollama can reuse its loaded model.
-            "options": {"temperature": 0, "num_ctx": 8192, "num_predict": num_predict},
-            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": data}],
-        },
-    )
-    result.raise_for_status()
-    return schema.model_validate_json(result.json()["message"]["content"])
+    result, _ = request_structured(http, base_url, model, schema, prompt, data, num_predict=num_predict, timeout=timeout)
+    return result
 
 
 def literals(text):

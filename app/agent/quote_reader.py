@@ -8,6 +8,7 @@ from time import perf_counter
 import httpx
 from pydantic import BaseModel, Field
 
+from app.agent.chat_completion import request_structured
 from app.agent.dialog_context import NUMBER_WORDS
 from app.agent.evidence import mentioned_engines, question_parts, supports_requested_property
 from app.knowledge.catalog import MANUALS, applicable_engines
@@ -288,16 +289,12 @@ def read_quotes(http, base_url, model, engine, question, fragments, *, timeout=1
         remaining = timeout - (perf_counter() - start)
         if remaining <= 0:
             raise httpx.ReadTimeout("reader time budget exhausted")
-        response = http.post(f"{base_url.rstrip('/')}/api/chat", timeout=remaining, json={
-            "model": model, "stream": False, "think": False, "format": schema.model_json_schema(),
-            "options": {"temperature": 0, "num_ctx": 8192, "num_predict": tokens},
-            "messages": [{"role": "system", "content": instruction},
-                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-        })
-        response.raise_for_status()
-        body = response.json()
-        prompt_tokens += body.get("prompt_eval_count") or 0
-        return schema.model_validate_json(body["message"]["content"])
+        answer, used_tokens = request_structured(
+            http, base_url, model, schema, instruction, json.dumps(payload, ensure_ascii=False),
+            num_predict=tokens, timeout=remaining,
+        )
+        prompt_tokens += used_tokens
+        return answer
 
     payload = {"engine": engine, "question": question, **reference, "fragments": [
         {"fragment": index, "page": hit.get("pdf_page"), "section": hit.get("section", ""),
