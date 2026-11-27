@@ -124,6 +124,32 @@ def test_history_keeps_the_three_most_recent_distinct_manual_topics():
     assert topics[0].question == turns[-1][1]
 
 
+def test_timing_followup_preserves_the_earlier_valve_range_on_the_same_page():
+    question = "Какие тепловые зазоры клапанов?"
+    timing = "Регулировать на холодном двигателе."
+    ranges = "Для впускных клапанов 0,30–0,40 мм, для выпускных клапанов 0,40–0,50 мм."
+    evidence = SOURCE | {"quote": timing + " " + ranges}
+    messages = [
+        {"role": "user", "text": question},
+        {"role": "assistant", "kind": "evidence", "evidence": [evidence]},
+        {"role": "user", "text": "А при этом двигатель холодный?"},
+        {"role": "assistant", "kind": "evidence", "context_question": question,
+         "evidence": [evidence | {"quote": timing}]},
+    ]
+    topic, = topics_from_history(messages, "ЯМЗ-536")
+    assert ranges in topic.evidence[0]["quote"]
+
+
+def test_cooling_comparison_accepts_the_pdf_degree_glyph_and_answers_directly():
+    question = "Какая рабочая температура охлаждающей жидкости?"
+    evidence = SOURCE | {"quote": "Температура охлаждающей жидкости должна быть в пределах 75-100ºС."}
+    messages = [{"role": "user", "text": question},
+                {"role": "assistant", "kind": "evidence", "evidence": [evidence]}]
+    topic, = topics_from_history(messages, "ЯМЗ-536")
+    text, sources = checked_followup("А 80 градусов внутри этого диапазона?", topic)
+    assert "80 °С" in text and "входит в указанный диапазон" in text and sources == [evidence]
+
+
 def test_known_valve_temperature_follow_up_does_not_need_model_rewrite(monkeypatch):
     def unexpected(*args):
         pytest.fail("A known subject can use its existing lookup")

@@ -78,7 +78,7 @@ def test_explicit_manual_still_applies_to_each_part_of_a_compound_question():
 
 
 def test_location_in_reviewed_limit_also_answers_the_elliptical_followup():
-    source = dict(source_id="sled", engine_scope=["ЯМЗ-536"], verified=True,
+    source = dict(source_id="sled", manual_id="yamz-536-rk", engine_scope=["ЯМЗ-536"], verified=True,
                   topics=["ползун", "износ"], pdf_page=30,
                   answer_text="Допустимый износ ползуна составляет 0,20 мм. "
                               "Наибольший износ находится в верхней части ползуна.")
@@ -121,7 +121,7 @@ def test_reader_gets_the_full_question_when_verified_clauses_cover_only_part():
         agent = Agent(Settings(llm_model=None), http, Manuals())
         calls = []
 
-        def read_excerpt(state, query, candidates):
+        def read_excerpt(state, query, candidates, **_kwargs):
             calls.append(query)
             return {"kind": "evidence", "text": "Проверенная выдержка для обеих операций.", "evidence": [source]}
 

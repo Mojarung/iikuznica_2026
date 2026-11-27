@@ -314,6 +314,54 @@ def test_unreviewed_pressure_at_wrong_conditions_is_never_an_answer():
     ) is None
 
 
+@pytest.mark.parametrize(("first", "repair"), [("missing", False), ("plausible", False), ("plausible", True)])
+def test_critical_norm_retries_once_under_the_same_manual_scope(first, repair, monkeypatch):
+    from app.agent.graph import Agent
+    from app.config import Settings
+
+    engine = "ЯМЗ-236М2"
+    question = "Какой предел давления масла на холостом ходу?"
+    common = {"engine_scope": [engine], "manual_id": "yamz-236-re", "quality": "text_layer",
+              "section": "Проверка давления масла"}
+    wrong = common | {"source_id": "other-mode", "pdf_page": 19,
+                      "text": "На номинальном режиме давление масла не ниже 400 кПа."}
+    correct = common | {"source_id": "actual-mode", "pdf_page": 20,
+                        "text": "На холостом ходу давление масла не ниже 100 кПа."}
+    calls = []
+
+    class ScopedSearch:
+        def search(self, fleet, model, text, *, limit=5, manual_ids):
+            calls.append((fleet, model, text, limit, manual_ids))
+            if limit == 5:
+                return [wrong] if first == "plausible" else []
+            return [wrong, correct] if repair else [wrong]
+
+    def select(_state, _question, candidates, **_kwargs):
+        if candidates:
+            hit = candidates[0]
+            return {"kind": "evidence", "text": hit["text"], "evidence": [hit | {"quote": hit["text"]}]}
+        return None
+
+    agent = Agent(Settings(llm_model=None, reader_model=None), None, ScopedSearch())
+    monkeypatch.setattr(agent, "pick_excerpt", select)
+    scope = ["yamz-236-re"]
+    result = agent.search({"intent": "question", "fleet_id": "demo", "engine": engine,
+                           "question": question, "context_manual_ids": scope})["reply"]
+    assert calls == [("demo", engine, question, 5, scope), ("demo", engine, question, 12, scope)]
+    assert "400 кПа" not in result["text"]
+    if repair:
+        assert "100 кПа" in result["text"] and result["evidence"][0]["pdf_page"] == 20
+    else:
+        assert result["evidence"] == [] and "236-3902150-Б РЭ" in result["text"]
+
+
+def test_request_to_drive_to_another_bay_requires_the_actual_oil_check():
+    from app.agent.limitations import limitation_for
+
+    result = limitation_for("После стоянки виден подтёк масла. Можно машине самостоятельно поехать в соседний бокс?")
+    assert result and all(term in result for term in ("недостаточно", "уровень масла", "ответственному механику"))
+
+
 def test_location_reply_selects_scoped_lines_from_a_lower_ranked_page_without_llm():
     from app.agent.graph import Agent
     from app.config import Settings
