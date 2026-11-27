@@ -31,9 +31,13 @@ docker compose run --rm --no-deps index python -m app.workers.index --prepare-ve
 
 ### Живая модель
 
+Для GigaChat установите `READER_PROVIDER=gigachat` и передайте `GIGACHAT_CREDENTIALS` в окружение API. Для личного аккаунта используются `GIGACHAT_SCOPE=GIGACHAT_API_PERS` и `GigaChat-3-Ultra` по умолчанию. Переменная `GIGACHAT_MODEL` меняет модель для чтения руководств и контекста диалога. Если системное хранилище не доверяет сертификату OAuth, передайте содержимое официального [корневого сертификата Минцифры](https://developers.sber.ru/docs/ru/gigachat/certificates) в `GIGACHAT_CA_PEM`. TLS проверяется клиентом. После настройки пересоздайте API командой `docker compose up -d --build --wait api`. Эмбеддинги запросов рассчитываются локальной E5.
+
+Для Freemium запускайте один процесс API на ключ. Он отправляет в GigaChat один запрос за раз. Ожидание свободного места входит в тайм-аут запроса.
+
 Qwen3.5 4B разбирает контекст диалога и формирует ответы по найденным фрагментам с проверкой цитат. Поиск использует эмбеддинги E5. Для отдельного GPU-сервера укажите в `.env` доступный из контейнера API адрес Ollama в `READER_BASE_URL` и пересоздайте API командой `docker compose up -d --wait api`. Если в существующем `.env` поля `READER_MODEL` или `DIALOG_CONTEXT_MODEL` пустые, задайте для обоих `qwen3.5:4b`.
 
-Для стенда без Ollama явно оставьте пустыми `READER_MODEL`, `DIALOG_CONTEXT_MODEL` и `LLM_MODEL` в `.env`. Детерминированные маршруты и поиск по руководствам доступны в этом режиме. Для отдельного маршрутизатора инструментов доступны `LLM_MODEL`, `LLM_BASE_URL` и `LLM_API_KEY`. Переадресацию Mock ML и Mock ТОиР задают `MOCK_ML_URL` и `MOCK_TOIR_URL`. Остальные параметры приведены в [.env.example](.env.example).
+Для стенда без языковой модели задайте `READER_PROVIDER=ollama` и оставьте пустыми `READER_MODEL`, `DIALOG_CONTEXT_MODEL` и `LLM_MODEL` в `.env`. Детерминированные маршруты и поиск по руководствам доступны в этом режиме. Для отдельного маршрутизатора инструментов доступны `LLM_MODEL`, `LLM_BASE_URL` и `LLM_API_KEY`. Переадресацию Mock ML и Mock ТОиР задают `MOCK_ML_URL` и `MOCK_TOIR_URL`. Остальные параметры приведены в [.env.example](.env.example).
 
 В закрытом фотоосмотре ЯМЗ-536 можно включить ручной режим. Для его запуска из корня проекта используйте:
 
