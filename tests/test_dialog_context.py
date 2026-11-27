@@ -43,6 +43,27 @@ def test_context_source_uses_scoped_history_across_chat_and_photo():
     assert topics_from_history(HISTORY, "ЯМЗ-236М2") == []
 
 
+def test_history_keeps_the_three_most_recent_distinct_manual_topics():
+    turns = [
+        (173, "Как проверяют зазоры?"),
+        (160, "Как снять ремень?"),
+        (162, "Где у помпы дренаж?"),
+        (141, "Как устроена система охлаждения?"),
+        (162, "А что означает влага у дренажа?"),
+    ]
+    messages = []
+    for page, question in turns:
+        source = SOURCE | {"source_id": f"page-{page}", "pdf_page": page}
+        messages.extend([
+            {"role": "user", "text": question},
+            {"role": "assistant", "kind": "evidence", "evidence": [source]},
+        ])
+
+    topics = topics_from_history(messages, "ЯМЗ-536")
+    assert [topic.evidence[0]["pdf_page"] for topic in topics] == [162, 141, 160]
+    assert topics[0].question == turns[-1][1]
+
+
 def test_known_valve_temperature_follow_up_does_not_need_model_rewrite(monkeypatch):
     def unexpected(*args):
         pytest.fail("A known subject can use its existing lookup")
