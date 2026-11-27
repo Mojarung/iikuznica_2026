@@ -281,17 +281,21 @@ def test_photo_confirmation_without_verified_source_cannot_open_inspection_step(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("finding", "note", "page", "response_fragment", "frame_fragment"), [
-    ("unclear", "Место течи скрыто.", 162, "крупный кадр", "определить место выхода и тип жидкости"),
+@pytest.mark.parametrize(("finding", "note", "page", "response_fragment", "frame_fragment", "trace"), [
+    ("unclear", "Место течи скрыто.", 162, "крупный кадр", "определить место выхода и тип жидкости", "possible_moisture"),
     ("visible_moisture", "Рядом с корпусом блестит, только не вижу откуда.", 162,
-     "появляется ли свежая влага", "определить место выхода и тип жидкости"),
-    ("dry_trace", "Пятнышко высохло.", 162, "появляются ли свежие капли", "Видели ли вы свежие капли"),
+     "появляется ли свежая влага", "определить место выхода и тип жидкости", "possible_moisture"),
+    ("dry_trace", "Пятнышко высохло.", 162, "появляются ли свежие капли", "Видели ли вы свежие капли", "possible_moisture"),
     ("coolant_from_drain", "Видел, как ОЖ выходит из нижнего отверстия.", 223,
-     "руководство указывает замену", "с вашим результатом проверки для ответственного механика"),
+     "руководство указывает замену", "с вашим результатом проверки для ответственного механика", "unclear"),
     ("coolant_from_drain", "ОЖ выходит из нижнего отверстия.", None,
-     "не удалось подтвердить страницу", "с вашим результатом проверки для ответственного механика"),
+     "не удалось подтвердить страницу", "с вашим результатом проверки для ответственного механика", "unclear"),
+    ("visible_moisture", "Показалось, что рядом влага.", 162, "появляется ли свежая влага",
+     "На кадре след различить не удалось", "unclear"),
+    ("dry_trace", "Перепроверил, след сухой.", 162, "появляются ли свежие капли",
+     "На кадре след различить не удалось", "unclear"),
 ])
-def test_inspection_transitions(pg, tmp_path, finding, note, page, response_fragment, frame_fragment):
+def test_inspection_transitions(pg, tmp_path, finding, note, page, response_fragment, frame_fragment, trace):
     seed(pg)
 
     class SourceCatalogue(Manual):
@@ -301,8 +305,12 @@ def test_inspection_transitions(pg, tmp_path, finding, note, page, response_frag
                 return [item | {"source_sha256": "other revision"} for item in items]
             return items
 
+    def observe_pump(_):
+        content = json.dumps({"view": "local", "part": "possible_water_pump", "trace": trace})
+        return httpx.Response(200, json={"message": {"content": content}})
+
     async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(visible_pump)) as model:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(observe_pump)) as model:
             app = create_app(Settings(photo_chat_enabled=True), pool=pg, knowledge=SourceCatalogue(), vision_http=model)
             async with app.router.lifespan_context(app), httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test",
@@ -334,7 +342,12 @@ def test_inspection_transitions(pg, tmp_path, finding, note, page, response_frag
                 assert next_read.status_code == 200
                 reopened = (await client.get(url)).json()
                 assert reopened == next_read.json()
-                assert frame_fragment in reopened["messages"][-1]["text"]
+                followup = reopened["messages"][-1]
+                assert frame_fragment in followup["text"]
+                assert followup["evidence"] == []
+                if trace == "unclear" and finding != "coolant_from_drain":
+                    assert "нижнего дренажного отверстия" in followup["text"]
+                    assert "участок сразу под ним" in followup["text"]
                 assert reopened["photo_inspection"]["latest_result"]["finding"] == finding
                 issued_pages = {entry["pdf_page"] for message in reopened["messages"] for entry in message.get("evidence", [])}
                 assert (223 in issued_pages) == (page == 223)
