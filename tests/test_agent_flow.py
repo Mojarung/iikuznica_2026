@@ -681,7 +681,7 @@ def test_instrument_reading_in_selected_acoustic_record_does_not_open_a_manual(m
                         lambda conn, row: record.model_dump(mode="json"))
     question = "Какое напряжение на клеммах фактически намерили в открытой проверке?"
     row = {"engine": "ЯМЗ-536", "messages": [{"role": "assistant", "kind": "evidence", "evidence": [{}]}],
-           "session_id": "S-0083", "diagnosis": None}
+           "session_id": "S-0083", "fuel": "дизель", "diagnosis": None}
 
     def classify(request):
         data = json.loads(request.content)
