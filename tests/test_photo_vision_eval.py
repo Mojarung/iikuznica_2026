@@ -27,6 +27,22 @@ def test_followup_checks_the_part_before_recommending_a_drain_closeup(part, expe
     assert expected in followup_instruction(observation, None)
 
 
+@pytest.mark.parametrize(("observation", "vision_failed", "detail"), [
+    (None, False, ""),
+    (None, True, "Анализ нового снимка недоступен"),
+    (GuidedPhotoObservation(view="local", part="other", trace="none", drain_visibility="unclear"),
+     False, "возможно, другой узел"),
+    (GuidedPhotoObservation(view="too_wide", part="unknown", trace="unclear", drain_visibility="unclear"),
+     False, ""),
+])
+def test_attachment_preserves_the_mechanics_confirmed_result(observation, vision_failed, detail):
+    answer = followup_instruction(observation, {"finding": "coolant_from_drain"}, vision_failed=vision_failed)
+    assert "с вашим результатом проверки для ответственного механика" in answer
+    if detail:
+        assert detail in answer
+    assert "снимите" not in answer.casefold() and "запишите" not in answer.casefold()
+
+
 def test_visual_cue_fixture_limits_output_to_visible_labels():
     def invoke(answer):
         def respond(request):

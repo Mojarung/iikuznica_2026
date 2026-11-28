@@ -1,4 +1,4 @@
-"""Exercise photo dialogue routes with live Flash-Lite and local verified manuals."""
+"""Exercise photo dialogue routes with a live vision provider and local verified manuals."""
 
 import argparse
 import asyncio
@@ -33,8 +33,10 @@ class LiveVision(httpx.AsyncHTTPTransport):
 
     async def handle_async_request(self, request):
         body = json.loads(await request.aread())
-        attachment = body["messages"][0]["content"][1]["image_url"]["url"]
-        row = {"kind": "vision", "image_sha256": sha256(b64decode(attachment.split(",", 1)[1])).hexdigest()}
+        message = body["messages"][0]
+        ollama = "images" in message
+        attachment = message["images"][0] if ollama else message["content"][1]["image_url"]["url"].split(",", 1)[1]
+        row = {"kind": "vision", "image_sha256": sha256(b64decode(attachment)).hexdigest()}
         started = perf_counter()
         try:
             timeout = 0.01 if self.timeout_next else None
@@ -46,9 +48,13 @@ class LiveVision(httpx.AsyncHTTPTransport):
             if response.is_success:
                 try:
                     reply = response.json()
-                    choice = reply["choices"][0]
-                    row.update(model=reply["model"], usage=reply.get("usage"), response=choice["message"]["content"],
-                               finish_reason=choice["finish_reason"])
+                    if ollama:
+                        row.update(model=reply["model"], response=reply["message"]["content"],
+                                   finish_reason=reply.get("done_reason"))
+                    else:
+                        choice = reply["choices"][0]
+                        row.update(model=reply["model"], usage=reply.get("usage"),
+                                   response=choice["message"]["content"], finish_reason=choice["finish_reason"])
                 except (ValueError, KeyError, IndexError, TypeError):
                     row["error"] = "InvalidEnvelope"
             return response
@@ -265,11 +271,50 @@ CONTROLS = {
 }
 
 
+async def result_attachment(d, frame, *, corrected=False):
+    root = await pump(d)
+    await d.finding("coolant_from_drain", "Учебный сценарий: очно подтвердил выход ОЖ из дренажа.", 223)
+    if corrected:
+        await d.finding("dry_trace", "Исправляю запись: при повторном осмотре виден только сухой след.", 162)
+    caption = "Прикладываю ещё кадр к записанному результату."
+    await d.upload(frame, caption, root=root)
+    state = await d.call("GET", d.path)
+    check(state == d.state, "Saved result or attachment changed on reopen")
+    answer = state["messages"][-1]["text"]
+    receipt = "с вашим результатом проверки для ответственного механика" in answer
+    check(state["photo_inspection"]["latest_result"]["finding"] == (
+        "dry_trace" if corrected else "coolant_from_drain"
+    ), "Attachment changed the on-site finding")
+    check(state.get("diagnosis") is None and not evidence_pages(state), "Attachment issued a new conclusion")
+    request = any(term in answer.casefold() for term in ("снимите", "переснимите", "добавьте", "видели ли", "укажите"))
+    check(receipt != corrected and request == corrected, "Next action does not match the latest on-site finding")
+
+
+async def result_belt(d):
+    await result_attachment(d, "avicom-pump-belt")
+
+
+async def result_wide(d):
+    await result_attachment(d, "aps-assembly-wide")
+
+
+async def corrected_result(d):
+    await result_attachment(d, "paccar-active-drop", corrected=True)
+
+
+# These subsets are selected explicitly, to keep the existing acceptance runs comparable.
+ATTACHMENT_SCENARIOS = {
+    "result_belt": result_belt, "result_wide": result_wide, "corrected_result": corrected_result,
+}
+
+
 async def run(args, pool, log):
     settings = Settings(
         photo_chat_enabled=True, photo_guidance_v2=args.guided,
-        photo_vision_provider="a6api", photo_vision_model=A6_VISION_MODEL,
-        photo_vision_base_url=os.environ["A6API_BASE_URL"], photo_vision_api_key=os.environ["A6API_API_KEY"],
+        photo_vision_provider=args.provider,
+        photo_vision_model=A6_VISION_MODEL if args.provider == "a6api" else args.vision_model,
+        photo_vision_base_url=os.environ["A6API_BASE_URL"] if args.provider == "a6api" else args.ollama,
+        photo_vision_api_key=os.environ["A6API_API_KEY"] if args.provider == "a6api" else None,
         reader_base_url=args.ollama, dialog_context_model=args.text_model,
     )
     transport = LiveVision(log)
@@ -289,7 +334,7 @@ async def run(args, pool, log):
                     dialogue = Dialogue(client, log, args.assets)
                     try:
                         await dialogue.start()
-                        await (SCENARIOS | CONTROLS)[scenario](dialogue)
+                        await (SCENARIOS | CONTROLS | ATTACHMENT_SCENARIOS)[scenario](dialogue)
                     except (AssertionError, httpx.HTTPError, KeyError, ValueError) as error:
                         log({"kind": "scenario_result", "scenario": scenario, "passed": False, "error": str(error)})
                     else:
@@ -300,11 +345,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path, action="append")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--scenario", choices=SCENARIOS | CONTROLS, action="append")
+    parser.add_argument("--scenario", choices=SCENARIOS | CONTROLS | ATTACHMENT_SCENARIOS, action="append")
     parser.add_argument("--controls", action="store_true", help="Run the separate control scenarios.")
     parser.add_argument("--guided", action="store_true", help="Use the experimental guided inspection behavior.")
     parser.add_argument("--serve", type=int, help="Serve the live test API on this loopback port.")
     parser.add_argument("--ollama", default="http://127.0.0.1:21438")
+    parser.add_argument("--provider", choices=("a6api", "ollama"), default="a6api")
+    parser.add_argument("--vision-model", default="qwen3.5:4b", help="Vision model for the Ollama provider.")
     parser.add_argument("--text-model", default="qwen3.5:4b")
     args = parser.parse_args()
     if not args.serve and not args.assets:

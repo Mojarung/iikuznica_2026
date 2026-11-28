@@ -138,7 +138,20 @@ def result_instruction(knowledge, fleet_id, engine, finding: InspectionFinding):
     return (RESULT_MESSAGES[finding], evidence) if evidence else (NO_SOURCE, [])
 
 
-def followup_instruction(observation: PhotoObservation, result):
+def followup_instruction(observation: PhotoObservation | None, result, *, vision_failed=False):
+    finding = (result or {}).get("finding")
+    if finding == "coolant_from_drain":
+        receipt = "Кадр сохранён вместе с вашим результатом проверки для ответственного механика."
+        if vision_failed:
+            return receipt + " Анализ нового снимка недоступен."
+        if observation and observation.view == "local" and observation.part == "other":
+            return receipt + " На новом кадре, возможно, другой узел."
+        return receipt
+    if observation is None:
+        if vision_failed:
+            return ("Кадр сохранён. Анализ недоступен. " + RESHOOT_DRAIN
+                    + " Если уже проверили участок очно, запишите результат вручную.")
+        return "Кадр добавлен к осмотру. Запишите, что удалось увидеть или измерить."
     if observation.view == "dark_or_blurry":
         return "Переснимите нижнюю часть насоса при хорошем освещении, чтобы было видно дренажное отверстие."
     if observation.view == "too_wide":
@@ -149,9 +162,6 @@ def followup_instruction(observation: PhotoObservation, result):
         return "Добавьте общий план насоса и участок, который показан на этом кадре."
     if isinstance(observation, GuidedPhotoObservation) and observation.drain_visibility == "unclear":
         return "По этому ракурсу дренаж не различим. " + RESHOOT_DRAIN
-    finding = (result or {}).get("finding")
-    if finding == "coolant_from_drain":
-        return "Кадр сохранён вместе с вашим результатом проверки для ответственного механика."
     if observation.trace == "unclear":
         return (
             "Кадр сохранён. На кадре след различить не удалось. Добавьте крупный снимок нижнего дренажного "

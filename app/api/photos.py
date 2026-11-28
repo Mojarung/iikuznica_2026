@@ -12,7 +12,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.agent.photo_inspection import (
-    ASSESSMENT_TEXT, ENGINE, MAX_BODY_BYTES, MAX_PHOTO_BYTES, RESHOOT_DRAIN, InspectionFinding, PhotoObservation,
+    ASSESSMENT_TEXT, ENGINE, MAX_BODY_BYTES, MAX_PHOTO_BYTES, InspectionFinding, PhotoObservation,
     followup_instruction, inspection_context, inspection_instruction, normalize_photo, result_instruction,
 )
 from app.api.dependencies import Profile, profile
@@ -170,14 +170,8 @@ def save_photo(pool, user, row, fields, jpeg, observation: PhotoObservation | No
             photo["photo_reference"] = True
         elif fields.inspection_photo_id:
             photo["inspection_photo_id"] = str(fields.inspection_photo_id)
-            if observation is None:
-                text = "Кадр добавлен к осмотру. Запишите, что удалось увидеть или измерить."
-                if vision_failed:
-                    text = ("Кадр сохранён. Анализ недоступен. " + RESHOOT_DRAIN
-                            + " Если уже проверили участок очно, запишите результат вручную.")
-            else:
-                context = inspection_context(row["messages"]) or {}
-                text = followup_instruction(observation, context.get("latest_result"))
+            context = inspection_context(row["messages"]) or {}
+            text = followup_instruction(observation, context.get("latest_result"), vision_failed=vision_failed)
             assessment = "followup_photo"
         messages = [
             photo | {"role": "user", "text": fields.caption or (
