@@ -175,9 +175,9 @@ def test_exact_catalogue_reference_is_sufficient_without_generic_question_words(
     from app.knowledge.retrieve import rank
 
     engine = "ЯМЗ-536"
-    hit = window("target", 12, "Втулка 531.3141592–02.", engine_scope=[engine])
+    hit = window("target", 12, "Втулка 531.3141592.", engine_scope=[engine])
     wrong = window("near", 13, "Втулка 531.3141592–01.", engine_scope=[engine])
-    question = "Где найти обозначение 531.3141592-02?"
-    assert rank([wrong, hit], engine, question)[0] == hit
+    question = "Где найти обозначение 531.3141592?"
+    assert rank([wrong, hit], engine, question) == [hit]
     assert rank([wrong], engine, "Где найти обозначение 314.2718281?") == []
     assert rank([hit], "Чужой двигатель", question) == []
