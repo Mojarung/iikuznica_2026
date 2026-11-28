@@ -546,3 +546,26 @@ def test_second_context_pass_skips_an_exhausted_budget(monkeypatch):
     assert agent.route_with_context({
         "engine": "ЯМЗ-536", "question": "А спустя час уже можно?", "dialog_messages": HISTORY,
     }) is None
+
+
+@pytest.mark.parametrize(("scope", "expected"), [("self_contained", False), ("needs_reference", True)])
+def test_measurement_after_unsourced_turn_requires_its_own_subject(scope, expected, monkeypatch):
+    agent = Agent(Settings(dialog_context_model="fixture"), None, None)
+    monkeypatch.setattr("app.agent.graph.reference_scope", lambda *args, **kwargs: scope)
+    state = {"question": "Прибор показал 0,8 мм. Это в пределах допуска?",
+             "dialog_messages": [{"role": "assistant", "kind": "evidence", "evidence": []}]}
+    assert agent.measurement_needs_scope(state) is expected
+    state["dialog_messages"][-1]["evidence"] = [SOURCE]
+    assert not agent.measurement_needs_scope(state)
+
+
+def test_unavailable_classifier_cannot_authorize_an_unscoped_comparison(monkeypatch):
+    agent = Agent(Settings(dialog_context_model="fixture"), None, None)
+    def unavailable(*args, **kwargs):
+        raise httpx.ReadTimeout("test")
+    monkeypatch.setattr("app.agent.graph.reference_scope", unavailable)
+    state = {"intent": "question", "engine": "ЯМЗ-536", "question": "А если прибор показывает 110 кПа?",
+             "dialog_messages": [{"role": "assistant", "kind": "evidence", "evidence": []}]}
+    route = agent.choose(state)
+    assert route["tool"] == "refuse" and route["reply"]["evidence"] == []
+    assert "узле" in route["reply"]["text"]

@@ -385,6 +385,11 @@ def decide(http, base_url, model, question, topics):
     return structured_turn(http, base_url, model, Decision, PROMPT, data, num_predict=140, timeout=10)
 
 
+def reference_scope(http, base_url, model, question, *, timeout):
+    return structured_turn(http, base_url, model, ReferenceNeed, REFERENCE_NEED_PROMPT, question,
+                           num_predict=55, timeout=timeout).scope
+
+
 def previous_reference(http, base_url, model, question, topics, *, timeout):
     deadline = perf_counter() + timeout
     summaries = [{"id": index, "question": topic.question} for index, topic in enumerate(topics, 1)]
@@ -394,10 +399,9 @@ def previous_reference(http, base_url, model, question, topics, *, timeout):
     remaining = deadline - perf_counter()
     if choice.action != "use_current_only" or choice.topic_id is not None or remaining < 1:
         return choice
-    need = structured_turn(http, base_url, model, ReferenceNeed, REFERENCE_NEED_PROMPT, question,
-                           num_predict=55, timeout=min(3, remaining))
+    scope = reference_scope(http, base_url, model, question, timeout=min(3, remaining))
     remaining = deadline - perf_counter()
-    if need.scope != "needs_reference" or remaining < 1:
+    if scope != "needs_reference" or remaining < 1:
         return choice
     data["previous_topics_newest_first"] = [
         summary | {"citations": [{"section": hit.get("section"), "quote": (hit.get("quote") or "")[:260]}

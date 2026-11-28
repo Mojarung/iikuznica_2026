@@ -11,7 +11,8 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agent.chat_completion import BlockedCompletion
 from app.agent.dialog_context import (
-    bind_comparison, checked_followup, conversation_action, decide, literals, previous_reference, topics_from_history,
+    bind_comparison, checked_followup, conversation_action, decide, literals, previous_reference, reference_scope,
+    topics_from_history,
 )
 from app.agent.evidence import (
     NO_EVIDENCE, TEMPERATURE_FOLLOW_UP, VALVE_CLEARANCE,
@@ -209,6 +210,10 @@ class Agent:
         if requested == "search_manuals":
             if NEW_TOPIC.search(question) and not SOURCE_REQUEST.search(question):
                 return {"tool": "search_manuals", "search_question": question}
+            if self.measurement_needs_scope(state):
+                return {"tool": "refuse", "reply": {"kind": "evidence", "evidence": [],
+                        "text": "В предыдущем ответе не было подтверждённой нормы. Укажите, что и на каком "
+                                "узле измерили, при каком режиме. Тогда можно проверить применимый допуск."}}
             topics = topics_from_history(state.get("dialog_messages", []), state["engine"])
             route = self.open_dialog_source(state, topics)
             if not route and topics and not requested_manuals(question):
@@ -236,6 +241,28 @@ class Agent:
         if "tool" in selection:
             return selection
         return {**selection, "tool": requested, "search_question": question}
+
+    def measurement_needs_scope(self, state: Turn) -> bool:
+        # A failed manual lookup supplies no baseline for a subsequent measurement.
+        # A new, self-contained question can still start an independent search.
+        messages = state.get("dialog_messages") or []
+        last = messages[-1] if messages else {}
+        if (last.get("role") != "assistant" or last.get("kind") != "evidence" or last.get("evidence")
+                or not any(quantities(state["question"]))):
+            return False
+        model = self.settings.dialog_context_model
+        if not model or not self.model_slots.acquire(blocking=False):
+            return True
+        try:
+            base = self.settings.reader_base_url or self.settings.llm_base_url or "http://127.0.0.1:11434"
+            scope = reference_scope(self.text_http, base, model, state["question"], timeout=4)
+            return scope != "self_contained"
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.info("unresolved_measurement_scope_unavailable trace_id=%s error=%s",
+                     state.get("trace_id"), type(exc).__name__)
+            return True
+        finally:
+            self.model_slots.release()
 
     def open_dialog_source(self, state: Turn, topics) -> dict | None:
         question = state["question"]
