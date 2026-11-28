@@ -61,7 +61,7 @@ def test_record_followup_can_resolve_an_implicit_reference_after_reopening_the_d
         data = json.loads(request.content)
         assert json.loads(data["messages"][1]["content"]) == {"question": question, "previous_source": "record"}
         assert set(data["format"]["properties"]["action"]["enum"]) == {
-            "record", "physical_reading", "current_condition", "manual", "mixed", "other",
+            "record", "previous_record", "inference", "physical_reading", "current_condition", "manual", "mixed", "social", "other",
         }
         return httpx.Response(200, json={"message": {"content": '{"action":"record"}'}})
 
