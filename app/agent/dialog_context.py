@@ -262,8 +262,6 @@ def topics_from_history(messages, engine):
         if manual_ids is None:
             manual_ids = requested_manuals(question) or requested_manuals(previous_question)
         scope = None if manual_ids is None else frozenset(manual_ids)
-        source = evidence[0]
-        key = (source.get("manual_id"), source.get("pdf_page"), source.get("source_sha256"))
         prior = next((topic for _, topic in reversed(topics)
                       if topic.question == previous_question[:400] and topic.manual_ids == scope), None)
         if prior:
@@ -280,6 +278,13 @@ def topics_from_history(messages, engine):
                 merged = [saved for index, saved in enumerate(merged) if index not in replaced]
                 merged.append(hit)
             evidence = merged[-8:]
+        # A page (or even one indexed passage) can contain several unrelated facts.
+        # Only collapse independently answered questions when their cited material matches.
+        key = (scope, frozenset(
+            (hit.get("manual_id"), hit.get("pdf_page"), hit.get("source_sha256"),
+             " ".join((hit.get("quote") or hit.get("text") or "").split()) or hit["source_id"])
+            for hit in evidence
+        ))
         topics = [(saved, topic) for saved, topic in topics if saved != key and topic is not prior]
         subject = message.get("subject") or (prior.subject if prior else None)
         latest = question[:400] if message.get("context_question") and question != previous_question else None

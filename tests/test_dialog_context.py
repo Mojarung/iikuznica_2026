@@ -198,6 +198,29 @@ def test_history_keeps_the_three_most_recent_distinct_manual_topics():
     assert topics[0].question == turns[-1][1]
 
 
+@pytest.mark.parametrize("source_id", ["thermostat", "shared-table"])
+def test_source_request_recovers_an_earlier_excerpt_on_the_same_page(source_id):
+    plug_question = "Какой зазор между электродами свечи зажигания?"
+    engine = "ЗМЗ-40904.10"
+    plug = {"source_id": "shared-table", "manual_id": "zmz-4090-re-rk", "pdf_page": 25,
+            "engine_scope": [engine], "quote": "Зазор между электродами свечи 0,70–0,85 мм."}
+    thermostat = plug | {"source_id": source_id, "quote": "Температура открытия основного клапана 82 ± 2 °С."}
+    messages = [
+        {"role": "user", "text": plug_question},
+        {"role": "assistant", "kind": "evidence", "evidence": [plug]},
+        {"role": "user", "text": "При какой температуре открывается основной клапан термостата?"},
+        {"role": "assistant", "kind": "evidence", "evidence": [thermostat]},
+    ]
+
+    with httpx.Client() as client:
+        agent = Agent(Settings(reader_model="", dialog_context_model="", llm_model=""), client, None)
+        result = agent.turn("question", engine=engine, question="Покажи цитату про зазор между электродами свечи.",
+                            dialog_messages=messages)
+
+    assert result["reply"]["evidence"] == [plug]
+    assert result["reply"]["context_question"] == plug_question
+
+
 def test_timing_followup_preserves_the_earlier_valve_range_on_the_same_page():
     question = "Какие тепловые зазоры клапанов?"
     timing = "Регулировать на холодном двигателе."
