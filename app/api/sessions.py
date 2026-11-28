@@ -16,7 +16,9 @@ from app.agent.photo_inspection import ENGINE as PHOTO_ENGINE, RESHOOT_DRAIN, in
 from app.agent.yamz_236 import latest_marks_result, marks_result, timing_case, timing_source
 from app.api.dependencies import Profile, database, profile
 from app.integrations.ml import DiagnosisError, diagnosis_conflict
-from app.integrations.observation import public_history, public_observation
+from app.integrations.observation import (
+    SELECTED_RECORD_DESCRIPTION_PREFIX, UNKNOWN_DESCRIPTION, public_history, public_observation,
+)
 from app.knowledge.catalog import MANUALS
 from app.knowledge.retrieve import lexical_terms, requested_manuals
 from app.tickets import service
@@ -60,10 +62,15 @@ def dialog_response(conn, row: dict):
     diagnosis = public_observation(row["diagnosis"])
     if diagnosis and (conflict := diagnosis_conflict(diagnosis, row["engine"], row["fuel"])):
         diagnosis = diagnosis | {"model_conflict": conflict}
+    # A summary may have been saved using the fixture before the diagnosis button was pressed.
+    record = None
+    if any(message.get("record_session_id") == row["session_id"]
+           and SELECTED_RECORD_DESCRIPTION_PREFIX in (message.get("text") or "") for message in row["messages"]):
+        record = selected_record_fixture(conn, row)
     response = {key: row[key] for key in (
         "dialog_id", "version", "vehicle_id", "session_id", "pending",
     )} | {"ticket": ticket, "diagnosis": diagnosis,
-          "messages": public_history(row["messages"], row["diagnosis"])}
+          "messages": public_history(row["messages"], row["diagnosis"], record)}
     if row.get("pending_step") == "photo":
         response["photo_pending"] = True
     if row.get("engine") == PHOTO_ENGINE and (inspection := inspection_context(row["messages"])):
@@ -448,23 +455,32 @@ def selected_record_reply(conn, row, question, *, contextual_action=None):
     return reply
 
 
+def selected_record_fixture(conn, row):
+    return conn.execute(
+        """SELECT fixture FROM vehicle_sessions
+           WHERE fleet_id = %s AND vehicle_id = %s AND session_id = %s""",
+        (row["fleet_id"], row["vehicle_id"], row["session_id"]),
+    ).fetchone()["fixture"]
+
+
 def summarize_selected_record(conn, row):
     session_id = row["session_id"]
-    result = row["diagnosis"]
-    if result is None:
-        result = conn.execute(
-            """SELECT fixture FROM vehicle_sessions
-               WHERE fleet_id = %s AND vehicle_id = %s AND session_id = %s""",
-            (row["fleet_id"], row["vehicle_id"], session_id),
-        ).fetchone()["fixture"]
-    result = public_observation(result)
+    result = public_observation(row["diagnosis"] or selected_record_fixture(conn, row))
     quality = {"good": "хорошее", "warning": "запись с помехами", "bad": "непригодная запись"}
+    score = result.get("anomaly_score")
     confidence = result.get("confidence")
     status = {"normal": "норма, аномалия не выявлена", "anomaly": "выявлено отклонение",
               "check_failed": "проверка не состоялась"}[result["status"]]
+    if result["status"] == "anomaly" and (code := result.get("anomaly_type")):
+        status += f" (код сигнала {code})"
     text = f"Проверка {session_id}. Результат модели — {status}. Качество — {quality[result['signal_quality']]}."
+    if score is not None:
+        score_text = f"{score:.2f}".replace(".", ",")
+        text += f" Оценка отклонения — {score_text}."
     text += (" Численная уверенность отсутствует." if confidence is None else
              f" Уверенность модели — {confidence:.2f}.".replace(".", ",", 1))
+    if result["status"] == "check_failed" and result["description"] != UNKNOWN_DESCRIPTION:
+        text += f" {SELECTED_RECORD_DESCRIPTION_PREFIX}{result['description'].rstrip('.')}."
     if reason := unusable_diagnosis_reason(result, row["engine"], row["fuel"]):
         text += f" {reason}"
     elif result["status"] == "anomaly" and result.get("anomaly_title"):

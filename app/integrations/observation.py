@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 UNKNOWN_DESCRIPTION = "Подробности признака по этой записи не подтверждены."
+SELECTED_RECORD_DESCRIPTION_PREFIX = "По выбранной записи: "
 
 
 @lru_cache(maxsize=1)
@@ -49,7 +50,7 @@ def public_history(messages, *observations):
         clean = public_observation(raw)
         description = raw.get("description")
         if description and description != clean["description"]:
-            for prefix in ("Наблюдение модели. ", "Норма. ", "По выбранной записи: ",
+            for prefix in ("Наблюдение модели. ", "Норма. ", SELECTED_RECORD_DESCRIPTION_PREFIX,
                            f"По записи {raw.get('session_id')}: "):
                 replacements[prefix + description.rstrip(".")] = prefix + clean["description"].rstrip(".")
         title = raw.get("anomaly_title")

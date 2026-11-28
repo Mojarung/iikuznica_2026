@@ -5,6 +5,7 @@ import pytest
 import httpx
 
 from app.agent.graph import Agent
+from app.api import sessions as sessions_api
 from app.config import Settings
 from app.integrations import observation
 from app.integrations.observation import UNKNOWN_DESCRIPTION, public_history, public_observation
@@ -49,3 +50,39 @@ def test_normal_mock_observation_survives_and_unknown_title_is_replaced(sessions
     result = public_observation(new_producer)
     assert result["anomaly_title"] == raw["anomaly_title"]
     assert result["description"] == UNKNOWN_DESCRIPTION
+
+
+@pytest.mark.parametrize("session_id, updates, expected, absent", [
+    ("S-0005", {}, ("код сигнала F08", "Оценка отклонения — 0,76", "Уверенность модели — 0,73"), ()),
+    ("S-0001", {"anomaly_score": 0, "confidence": 0},
+     ("Оценка отклонения — 0,00", "Уверенность модели — 0,00"), ("код сигнала",)),
+    ("S-0003", {}, ("Численная уверенность отсутствует",), ("Оценка отклонения", "код сигнала")),
+])
+def test_selected_record_summary_uses_available_structured_fields(sessions, session_id, updates, expected, absent):
+    row = {"session_id": session_id, "engine": "ЯМЗ-236М2", "fuel": "дизель", "messages": [],
+           "diagnosis": sessions[session_id] | updates}
+    reply = sessions_api.selected_record_reply(None, row, "Что получилось по выбранной проверке?")
+    for value in expected:
+        assert value in reply["text"]
+    for value in absent:
+        assert value not in reply["text"]
+    assert reply["record_session_id"] == session_id
+
+
+def test_failed_record_explains_a_reviewed_reason_and_hides_it_if_review_is_revoked(sessions, monkeypatch):
+    raw = sessions["S-0003"]
+    row = {"session_id": raw["session_id"], "vehicle_id": raw["vehicle_id"], "engine": "ЯМЗ-236М2",
+           "fuel": "дизель", "fleet_id": "demo", "dialog_id": "dialog", "version": 1,
+           "pending": False, "messages": [], "diagnosis": None}
+    monkeypatch.setattr(sessions_api, "selected_record_fixture", lambda *args: raw)
+    monkeypatch.setattr(sessions_api.service, "get", lambda *args: None)
+    question = "Каково качество выбранного замера?"
+    monkeypatch.setattr(observation, "reviewed_descriptions", lambda: frozenset())
+    assert raw["description"] not in sessions_api.selected_record_reply(None, row, question)["text"]
+    reviewed = frozenset({(raw["status"], "", raw["description"])})
+    monkeypatch.setattr(observation, "reviewed_descriptions", lambda: reviewed)
+    reply = sessions_api.selected_record_reply(None, row, question)
+    assert raw["description"] in reply["text"]
+    row["messages"] = [{"role": "assistant", **reply}]
+    monkeypatch.setattr(observation, "reviewed_descriptions", lambda: frozenset())
+    assert raw["description"] not in sessions_api.dialog_response(None, row)["messages"][0]["text"]
