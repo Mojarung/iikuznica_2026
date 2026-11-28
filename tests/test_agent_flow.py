@@ -661,3 +661,29 @@ def test_reopen_resumes_interrupted_automatic_search_without_another_ml_call(pg,
     assert not restored["pending"]
     assert restored["messages"][-1]["evidence"][0]["pdf_page"] == 31
     assert calls == ["/diagnose"]
+
+
+def test_instrument_reading_in_selected_acoustic_record_does_not_open_a_manual():
+    import json
+
+    from app.agent.graph import Agent
+    from app.api.sessions import record_followup_action, selected_record_reply
+    from app.config import Settings
+
+    question = "Какое напряжение на клеммах фактически намерили в открытой проверке?"
+    row = {"engine": "ЯМЗ-536", "messages": [{"role": "assistant", "kind": "evidence", "evidence": [{}]}],
+           "session_id": "S-0083", "diagnosis": None}
+
+    def classify(request):
+        data = json.loads(request.content)
+        assert data["format"]["title"] == "RecordFollowup"
+        return httpx.Response(200, json={"message": {"content": '{"action":"physical_reading"}'}})
+
+    with httpx.Client(transport=httpx.MockTransport(classify)) as upstream:
+        agent = Agent(Settings(dialog_context_model="fixture"), upstream, None)
+        action, manual = record_followup_action(agent, row, question)
+        assert manual is None
+        reply = selected_record_reply(None, row, question, contextual_action=action)
+        assert reply["record_session_id"] == row["session_id"]
+        assert "протокола замера" in reply["text"]
+        assert not reply.get("evidence")

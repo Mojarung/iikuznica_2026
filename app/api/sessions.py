@@ -325,7 +325,7 @@ RECORD_FAULT_INFERENCE = re.compile(r"\b(?:вероятн\w*|определит�
 
 
 class RecordFollowup(BaseModel):
-    action: Literal["record", "current_condition", "mixed", "other"]
+    action: Literal["record", "physical_reading", "current_condition", "mixed", "other"]
 
 
 class ManualPart(BaseModel):
@@ -338,6 +338,9 @@ RECORD_FOLLOWUP_PROMPT = (
     "или уточняют её номер, уверенность, качество либо как получить пригодную запись. "
     "При previous_source=record отсылка «в ней», «этот результат», «какая проверка использована» "
     "может относиться к той же записи. Уверенность числом — это показатель уже выбранной записи. "
+    "physical_reading: спрашивают фактически измеренную физическую величину из выбранной проверки. "
+    "Акустическая запись содержит оценку отклонения, уверенность, статус и данные сигнала. "
+    "Нормы из руководства и режимы, при которых полагается проводить измерения, относятся к other. "
     "current_condition: спрашивают, можно ли по той же старой записи судить об исправности узла сейчас. "
     "mixed: в реплике есть две отдельные просьбы, одна о выбранной акустической записи, другая о правиле "
     "или сведениях технического руководства. "
@@ -353,14 +356,15 @@ def mentions_record(question):
 
 
 def record_followup_action(agent, row, question):
-    if (not agent.settings.dialog_context_model or SESSION_CODE.search(question)
+    session = SESSION_CODE.search(question)
+    if (not agent.settings.dialog_context_model or (session and session[0].upper() != row["session_id"])
             or mentioned_engines(question) - {row["engine"]}):
         return None
     previous = next((message for message in reversed(row["messages"])
                      if message["role"] == "assistant" and message.get("kind") != "conversation"), None)
     record_focused = bool(previous and previous.get("kind") == "history" and not previous.get("evidence")
                           and previous.get("record_session_id") == row["session_id"])
-    possible_record = mentions_record(question)
+    possible_record = bool(session or RECORD_REFERENCE.search(question) or mentions_record(question))
     manual_scope = requested_manuals(question)
     other_scope = RECORD_BOUNDARY.search(question) or manual_scope
     if (not (record_focused or possible_record) or (other_scope and not possible_record)
@@ -439,6 +443,10 @@ def selected_record_reply(conn, row, question, *, contextual_action=None):
     if other and other.group().upper() != session_id:
         return {"kind": "history", "text": f"Сейчас выбрана проверка {session_id}. "
                     f"Для просмотра {other.group().upper()} выберите её в истории этой машины."}
+    if contextual_action == "physical_reading":
+        return {"kind": "history", "record_session_id": session_id,
+                "text": f"В акустической проверке {session_id} такого измерения нет. "
+                        "Фактическое значение нужно взять из протокола замера или снять прибором."}
     if current_state:
         return {"kind": "history", "record_session_id": session_id,
                 "text": "Старая запись не подтверждает текущее состояние узла. "
