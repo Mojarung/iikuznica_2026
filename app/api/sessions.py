@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.agent.chat_completion import request_structured
 from app.agent.evidence import mentioned_engines, question_parts, unusable_diagnosis_reason
+from app.agent.measurement import measurement_reply
 from app.agent.photo_inspection import ENGINE as PHOTO_ENGINE, RESHOOT_DRAIN, inspection_context
 from app.agent.yamz_236 import latest_marks_result, marks_result, timing_case, timing_source
 from app.api.dependencies import Profile, database, profile
@@ -682,6 +683,8 @@ def run_turn(
         manual_part = None
         if is_question:
             history = photo_question_reply(app.state.agent, row, body.question)
+            if not history and not SESSION_CODE.search(body.question):
+                history = measurement_reply(app.state.agent, row, body.question)
             with app.state.pool.connection() as conn:
                 history = history or history_reply(conn, row, body.question) or selected_record_reply(conn, row, body.question)
             if not history and (source := record_followup_action(app.state.agent, row, body.question)):
