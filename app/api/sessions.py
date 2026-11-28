@@ -446,17 +446,15 @@ def selected_record_reply(conn, row, question, *, contextual_action=None):
     if other and other.group().upper() != session_id:
         return {"kind": "history", "text": f"Сейчас выбрана проверка {session_id}. "
                     f"Для просмотра {other.group().upper()} выберите её в истории этой машины."}
-    if contextual_action == "record_scope":
-        return {"kind": "history", "record_session_id": session_id,
-                "text": f"В проверке {session_id} сохранены результаты анализа звука. Показаний приборов в ней нет. "
-                        "Что нужно сверить: результат акустики или норматив из руководства?"}
-    if contextual_action == "physical_reading":
-        return {"kind": "history", "record_session_id": session_id,
-                "text": f"В акустической проверке {session_id} такого измерения нет. "
-                        "Фактическое значение нужно взять из протокола замера или снять прибором."}
+    if contextual_action in {"physical_reading", "record_scope"}:
+        # The source and its available fields stay the same when the model mistakes
+        # a question about the acoustic score for a question about an instrument.
+        reply = summarize_selected_record(conn, row)
+        reply["text"] += " Показание прибора возьмите из протокола замера."
+        return reply
     if current_state:
         return {"kind": "history", "record_session_id": session_id,
-                "text":  "В акустической записи нет показаний измерительных приборов. "
+                "text": "В акустической записи нет показаний измерительных приборов. "
                         "Старая запись не подтверждает текущее состояние узла. "
                         "Для текущей оценки нужна новая акустическая проверка или очная дефектовка."}
     if repair_inference:

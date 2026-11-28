@@ -665,13 +665,20 @@ def test_reopen_resumes_interrupted_automatic_search_without_another_ml_call(pg,
     assert calls == ["/diagnose"]
 
 
-def test_instrument_reading_in_selected_acoustic_record_does_not_open_a_manual():
+def test_instrument_reading_in_selected_acoustic_record_does_not_open_a_manual(monkeypatch):
     import json
 
     from app.agent.graph import Agent
     from app.api.sessions import record_followup_action, selected_record_reply
     from app.config import Settings
 
+    from pathlib import Path
+    from app.fleet.seed import read_fleet
+
+    record = next(session for vehicle in read_fleet(Path("vendor/neurodvs/data/vehicles.json"))
+                  for session in vehicle.sessions if session.session_id == "S-0083")
+    monkeypatch.setattr("app.api.sessions.selected_record_fixture",
+                        lambda conn, row: record.model_dump(mode="json"))
     question = "Какое напряжение на клеммах фактически намерили в открытой проверке?"
     row = {"engine": "ЯМЗ-536", "messages": [{"role": "assistant", "kind": "evidence", "evidence": [{}]}],
            "session_id": "S-0083", "diagnosis": None}
@@ -688,4 +695,5 @@ def test_instrument_reading_in_selected_acoustic_record_does_not_open_a_manual()
         reply = selected_record_reply(None, row, question, contextual_action=action)
         assert reply["record_session_id"] == row["session_id"]
         assert "протокола замера" in reply["text"]
+        assert "Уверенность модели — 0,88" in reply["text"]
         assert not reply.get("evidence")
