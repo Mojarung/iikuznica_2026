@@ -194,6 +194,10 @@ def unique_pages(hits, limit):
     return list(result.values())
 
 
+def part_numbers(text):
+    return set(PART_IDENTIFIER.findall(text.translate(IDENTIFIER_DASHES)))
+
+
 def overlap(query_terms, hit):
     words = set(lexical_terms(evidence_text(hit)))
     found = query_terms & words
@@ -268,6 +272,7 @@ def rank(hits, engine, question, limit=5):
     topic = topical_question(question)
     terms = set(lexical_terms(topic))
     manuals = requested_manuals(question)
+    numbers = part_numbers(question)
     candidates = [(hit, Counter(lexical_terms(evidence_text(hit))))
                   for hit in hits if engine in hit["engine_scope"] and eligible_passage(hit, question)
                   and (manuals is None or hit["manual_id"] in manuals)]
@@ -276,7 +281,8 @@ def rank(hits, engine, question, limit=5):
     ranked = []
     for hit, tokens in candidates:
         found = terms & tokens.keys()
-        if not found or len(found) < min(2, len(terms)):
+        if not found or (len(found) < min(2, len(terms))
+                         and not (numbers and numbers.intersection(part_numbers(hit["text"])))):
             continue
         score = sum(idf[term] * (1 + math.log(tokens[term])) for term in found)
         ranked.append((score, hit))
@@ -285,12 +291,12 @@ def rank(hits, engine, question, limit=5):
 
 
 def prioritize_pages(hits, question, topic, limit):
-    identifiers = set(PART_IDENTIFIER.findall(question.translate(IDENTIFIER_DASHES)))
+    identifiers = part_numbers(question)
 
     def exact_ids(hit):
         if not identifiers:
             return 0
-        found = PART_IDENTIFIER.findall(hit["text"].translate(IDENTIFIER_DASHES))
+        found = part_numbers(hit["text"])
         return len(identifiers.intersection(found))
 
     def priority(hit):
@@ -381,7 +387,7 @@ class Knowledge:
         version = self._version(fleet_id, engine)
         if version is None:
             return []
-        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-7-layout",
+        key_context = (fleet_id, engine, version, MODEL_REVISION, "rrf-words-8-part-match",
                        mode, limit, " ".join(question.casefold().split()))
         if manual_ids is not None:
             key_context += (sorted(manuals),)
@@ -420,9 +426,11 @@ class Knowledge:
             ).points
         else:
             points = self.client.query_points(**params, query=sparse_query, using="words").points
+        numbers = part_numbers(question)
         candidates = [
             point.payload for point in points if point.payload and eligible_passage(point.payload, question)
-            and (matches_reviewed_topic(point.payload, question) or overlap(terms, point.payload))
+            and (matches_reviewed_topic(point.payload, question) or overlap(terms, point.payload)
+                 or (numbers and numbers.intersection(part_numbers(point.payload["text"]))))
         ]
         candidates.extend(hit for hit in self._reviewed(version, engine) if matches_reviewed_topic(hit, question)
                           and (manuals is None or hit["manual_id"] in manuals))
