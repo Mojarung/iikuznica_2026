@@ -15,6 +15,7 @@ export interface Check {
   model_version: string;
   model_conflict?: string;
   anomaly_title?: string | null;
+  audio_url?: string;
 }
 
 export interface Vehicle {
@@ -26,7 +27,7 @@ export interface Vehicle {
   engine_model: string;
   category: Category;
   reason: string;
-  latest: Pick<Check, "session_id" | "checked_at" | "status"> | null;
+  latest: Pick<Check, "session_id" | "checked_at" | "status" | "audio_url"> | null;
   priority?: Urgency | null;
 }
 

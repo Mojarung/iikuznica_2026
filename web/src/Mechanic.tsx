@@ -8,8 +8,9 @@ import {
 } from "./api";
 import { SourcePage } from "./SourcePage";
 import { SourcePreview } from "./SourcePreview";
-import { MachinePicker } from "./MachinePicker";
+import { CheckPicker, VehiclePicker } from "./MachinePicker";
 import { ChatTurn, ChatWait } from "./ChatTurn";
+import { ChatRecording } from "./ChatRecording";
 import { ChatPhoto } from "./ChatPhoto";
 import { useVoiceInput } from "./useVoiceInput";
 import { ArrowDown } from "lucide-react";
@@ -27,6 +28,8 @@ type TurnAction = "diagnose" | "messages" | "ticket" | "photo";
 
 type CheckSelection = { vehicleId: string; sessionId: string };
 type Selection = CheckSelection & { nonce: number };
+
+const checkStatus = { normal: "В норме", anomaly: "Отклонение", check_failed: "Повторить запись" };
 
 function readQuestionDraft(profile: Profile, vehicleId: string, sessionId: string) {
   const key = `mechanic-question:${profile}:${vehicleId}:${sessionId}`;
@@ -58,6 +61,11 @@ function nextCheckStep(dialog: Dialog, engine?: string) {
   return "Передайте ответственному механику запись и описание признака для очной дефектовки.";
 }
 
+function RecordingQuality({ quality }: { quality: Check["signal_quality"] }) {
+  return <div><dt>Качество записи</dt><dd><strong>{qualityLabel[quality]}</strong>
+    <p>{qualityHelp[quality]}</p></dd></div>;
+}
+
 function Verdict({ diagnosis, next, actions }: { diagnosis: Diagnosis; next: string; actions?: ReactNode }) {
   const copy = outcome[diagnosis.model_conflict ? "check_failed" : diagnosis.status];
   const unusable = unusableDiagnosis(diagnosis);
@@ -83,8 +91,7 @@ function Verdict({ diagnosis, next, actions }: { diagnosis: Diagnosis; next: str
     {next && <div className="garage-next"><strong>Что делать дальше</strong><p>{next}</p></div>}
     {actions && <div className="verdict-actions">{actions}</div>}
     {(showQuality || soundScore !== null || showConfidence) && <dl className="check-explanation">
-      {showQuality && <div><dt>Качество записи</dt><dd><strong>{qualityLabel[diagnosis.signal_quality]}</strong>
-        <p>{qualityHelp[diagnosis.signal_quality]}</p></dd></div>}
+      {showQuality && <RecordingQuality quality={diagnosis.signal_quality}/>}
       {soundScore !== null && <div><dt>Отклонение звука</dt>
         <dd><strong>{soundScore} из 100 баллов</strong>
           <p>{soundScoreHelp} По этому баллу нельзя определить износ или вероятность поломки.</p></dd></div>}
@@ -137,7 +144,7 @@ export function Mechanic({ profile, vehicles, active, selection }: {
   function setQuestion(value: string | ((previous: string) => string)) {
     setDraft(current => ({ ...current, text: typeof value === "function" ? value(current.text) : value }));
   }
-  const [outgoing, setOutgoing] = useState<string>();
+  const [outgoing, setOutgoing] = useState<{ text: string; first: boolean }>();
   const [photoEnabled, setPhotoEnabled] = useState(false);
   const [attachment, setAttachment] = useState<{ file: File; id: string; origin?: PhotoOrigin }>();
   const [previewUrl, setPreviewUrl] = useState("");
@@ -153,14 +160,19 @@ export function Mechanic({ profile, vehicles, active, selection }: {
   const [photoPickerOpen, setPhotoPickerOpen] = useState(false);
   const [discardPhoto, setDiscardPhoto] = useState<() => void>();
   const [ticketOpen, setTicketOpen] = useState(false);
+  const [resultOpen, setResultOpen] = useState(false);
   const [awayFromLatest, setAwayFromLatest] = useState(false);
   const photoTrigger = useRef<HTMLButtonElement>(null);
   const ticketTrigger = useRef<HTMLButtonElement>(null);
+  const resultTrigger = useRef<HTMLButtonElement>(null);
   const scrollBeforeSource = useRef({ thread: 0, page: 0 });
   const logPane = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const workspaceTitle = useRef<HTMLHeadingElement>(null);
   const follow = useRef(true);
+  const previousThread = useRef({ id: "", count: 0 });
+  const animatedFirstDialog = useRef<string | null>(null);
+  const firstNewMessage = previousThread.current.id === dialog?.dialog_id ? previousThread.current.count : Infinity;
   useEffect(() => {
     if (attachment || resultMode) return;
     try {
@@ -170,8 +182,12 @@ export function Mechanic({ profile, vehicles, active, selection }: {
   }, [attachment, draft, resultMode]);
   useLayoutEffect(() => {
     const pane = logPane.current;
-    if (pane && follow.current) pane.scrollTop = pane.scrollHeight;
-  }, [dialog?.dialog_id, dialog?.messages.length, dialog?.pending, outgoing]);
+    if (pane && follow.current) {
+      const hasConversation = Boolean(dialog?.messages.length || dialog?.pending || outgoing);
+      pane.scrollTop = hasConversation ? pane.scrollHeight : 0;
+    }
+    previousThread.current = { id: dialog?.dialog_id ?? "", count: dialog?.messages.length ?? 0 };
+  }, [dialog?.dialog_id, dialog?.messages.length, dialog?.pending, outgoing, resultOpen]);
   useEffect(() => {
     const viewport = window.visualViewport;
     if (!active || !viewport) return;
@@ -318,10 +334,12 @@ export function Mechanic({ profile, vehicles, active, selection }: {
       openingSource.current = null;
       setTicketOpen(false);
       if (sourceFromLocation().sourceId) setLinkedSource(clearSourceLocation());
+      setResultOpen(true);
       if (!dialog.diagnosis) void act("diagnose");
     } else if (!(sameCheck && working === "diagnose")) {
       beforeContextChange(() => {
         choose(selection.vehicleId, selection.sessionId);
+        setResultOpen(true);
         void act("diagnose", { selection });
       });
     }
@@ -433,6 +451,7 @@ export function Mechanic({ profile, vehicles, active, selection }: {
     pendingRequest.current?.abort();
     openingSource.current = null;
     setTicketOpen(false);
+    setResultOpen(false);
     setAwayFromLatest(false);
     if (vid !== vehicleId) {
       historyRequest.current?.abort();
@@ -489,6 +508,8 @@ export function Mechanic({ profile, vehicles, active, selection }: {
     if (turnRequest.current || (!selection && reconciling) || (currentDialog?.pending && !retry)
       || !target.vehicleId || !target.sessionId) return;
     if (photo && !canAttach) return;
+    const sendingQuestion = endpoint === "messages" && Boolean(text);
+    const firstQuestion = sendingQuestion && !currentDialog?.messages.some(message => message.role === "user");
     voice.cancel();
     const controller = new AbortController();
     const { signal } = controller;
@@ -503,8 +524,8 @@ export function Mechanic({ profile, vehicles, active, selection }: {
       setPhotoStatus(label[photo.kind]);
       follow.current = true;
     }
-    if (endpoint === "messages" && text) {
-      setOutgoing(text); setQuestion(""); follow.current = true;
+    if (sendingQuestion && text) {
+      setOutgoing({ text, first: firstQuestion }); setQuestion(""); follow.current = true;
     }
     let active = currentDialog;
     let submitted = false;
@@ -523,6 +544,7 @@ export function Mechanic({ profile, vehicles, active, selection }: {
           ...post({ version: active.version, ...(text !== undefined ? { question: text } : {}) }), signal,
         });
       if (signal.aborted) return;
+      if (firstQuestion) animatedFirstDialog.current = updated.dialog_id;
       setDialog(updated);
       if (photo) acceptPhoto(photo);
 
@@ -617,6 +639,9 @@ export function Mechanic({ profile, vehicles, active, selection }: {
   const recordingIssue = recordingDetails && unusableDiagnosis(recordingDetails);
   const diagnosis = dialog?.diagnosis;
   const diagnosisIssue = diagnosis && unusableDiagnosis(diagnosis);
+  const currentCheckStatus = diagnosis?.status ?? selectedRecording?.status;
+  const currentCheckIssue = diagnosis ? diagnosisIssue : recordingIssue;
+  const resultTone = currentCheckIssue ? "check_failed" : currentCheckStatus;
   const visibleTicket = dialog?.ticket && !(dialog.diagnosis && unusableDiagnosis(dialog.diagnosis))
     && !(dialog.injection_timing_inspection === "match" && dialog.ticket.state === "canceled")
     ? dialog.ticket : undefined;
@@ -631,59 +656,84 @@ export function Mechanic({ profile, vehicles, active, selection }: {
   const starter = sessionId && (recordingIssue || diagnosisIssue
     ? `Какое качество записи ${sessionId}?`
     : `Что передать механику по ${sessionId}?`);
+  const animatedFirstIndex = dialog && dialog.dialog_id === animatedFirstDialog.current
+    ? dialog.messages.findIndex(message => message.role === "user") : -1;
+
+  function toggleResult() {
+    setResultOpen(!resultOpen);
+    if (!resultOpen && !diagnosis) void act("diagnose");
+  }
 
   return <>
     <section className="garage" hidden={Boolean(source) || openEditor} aria-label="Диалог диагностики">
-      <div className="workspace-heading">
-        <h1 ref={workspaceTitle} tabIndex={-1}>Диагностика</h1>
-      </div>
       <div className="conversation-desk">
-        <section className="diagnostic-context" aria-labelledby="context-title">
-          <div className="diagnostic-controls">
-            <h2 id="context-title">Проверка двигателя</h2>
-            <MachinePicker vehicles={vehicles} vehicle={context} vehicleId={vehicleId} sessionId={sessionId}
-              checks={visibleChecks} locked={locked} choose={(vid, sid) => beforeContextChange(() => choose(vid, sid))}/>
-          </div>
-          <div className="diagnostic-outcome">
-            {!sessionId && <p className="muted">{vehicleId ? "Для этой машины пока нет записей." : "В парке пока нет машин для проверки."}</p>}
-            <div aria-live="polite">
-              {dialog && diagnosis ? <Verdict diagnosis={diagnosis} next={nextCheckStep(dialog, context?.engine_model)} actions={ticketAction}/> :
-                sessionId && <div className="recording-summary" role="status" aria-label="Выбранная аудиозапись">
-                  <div className="recording-summary-header">
-                    <strong>Запись {sessionId}</strong>
-                    {selectedRecording && <Badge variant="secondary" data-outcome={recordingIssue ? "check_failed" : selectedRecording.status}>
-                      {recordingIssue || outcome[selectedRecording.status].title}
-                    </Badge>}
-                  </div>
-                  {recordingDetails && <>
-                    {!recordingIssue && recordingDetails.status === "anomaly" && recordingDetails.anomaly_title &&
-                      <p className="recording-hypothesis">Что проверить — {recordingDetails.anomaly_title}</p>}
-                    <p>{qualityLabel[recordingDetails.signal_quality]}. {qualityHelp[recordingDetails.signal_quality]}</p>
-                  </>}
-                </div>}
-            </div>
-            {!diagnosis && diagnosisError && <p className="garage-error" role="alert">{diagnosisError}</p>}
-            {!diagnosis && sessionId && <Button className="diagnose-shortcut" disabled={locked || dialog?.pending}
-              onClick={() => void act("diagnose")}>
-              {working === "diagnose" ? "Загружаем результат…" : diagnosisError ? "Повторить загрузку результата" : "Показать результат проверки"}
-            </Button>}
-            {!diagnosis && ticketAction}
-          </div>
-        </section>
         <ChatHistory profile={profile} disabled={locked} currentId={dialog?.dialog_id} version={dialog?.version}
+          vehiclePicker={<VehiclePicker vehicles={vehicles} vehicleId={vehicleId} locked={locked}
+            choose={vehicle => beforeContextChange(() => choose(vehicle.vehicle_id, vehicle.latest?.session_id ?? ""))}/>}
           start={() => beforeContextChange(() => { choose(vehicleId, sessionId, true); composer.current?.focus(); })}
           open={id => beforeContextChange(() => { choose(vehicleId, sessionId, true); restore(id); })}/>
         <section className="thread-room" aria-labelledby="chat-heading">
-          <div className="thread-heading">
-            <h2 id="chat-heading">Помощник по руководствам</h2>
-            {sessionId && <p>Запись {sessionId} · {context?.engine_model || vehicleId}</p>}
-          </div>
+          <header className="thread-heading">
+            <div className="thread-titlebar">
+              <div className="thread-identity">
+                <span className="thread-avatar"><Icon name="wrench"/></span>
+                <div>
+                  <h1 ref={workspaceTitle} tabIndex={-1} id="chat-heading">Помощник по руководствам</h1>
+                  {(context?.engine_model || sessionId) && <p>
+                    {context?.engine_model}{context?.engine_model && sessionId && " · "}
+                    {sessionId && <span className="thread-recording">Запись {sessionId}</span>}
+                  </p>}
+                </div>
+              </div>
+              {sessionId && <Button ref={resultTrigger} variant="outline" className="result-toggle"
+                aria-expanded={resultOpen} aria-controls="diagnostic-result"
+                aria-label={diagnosis ? "Результат проверки" : "Показать результат проверки"}
+                disabled={!resultOpen && !diagnosis && (locked || dialog?.pending)}
+                onClick={toggleResult}>
+                <Icon name="result"/>Результат
+              </Button>}
+            </div>
+            <div className="thread-context">
+              <CheckPicker vehicle={context} vehicleId={vehicleId} sessionId={sessionId}
+                checks={visibleChecks} locked={locked} choose={sid => beforeContextChange(() => choose(vehicleId, sid))}/>
+              {sessionId && resultTone && <Badge variant="secondary" className="check-status" data-outcome={resultTone}
+                title={currentCheckIssue ?? outcome[resultTone].title}>
+                <span aria-hidden="true"/>{currentCheckIssue === "Ошибка модели" ? currentCheckIssue : checkStatus[resultTone]}
+              </Badge>}
+            </div>
+          </header>
+          <div className="thread-body" data-result-open={resultOpen || undefined}>
+          {sessionId && <section id="diagnostic-result" className="result-panel" aria-labelledby="context-title" hidden={!resultOpen}>
+            <header className="result-panel-heading">
+              <h2 id="context-title">Проверка двигателя</h2>
+              <Button type="button" variant="ghost" size="icon" aria-label="Закрыть результат проверки"
+                onClick={() => { setResultOpen(false); resultTrigger.current?.focus(); }}><Icon name="close"/></Button>
+            </header>
+            <div className="result-panel-content">
+              {dialog && diagnosis ? <Verdict diagnosis={diagnosis} next={nextCheckStep(dialog, context?.engine_model)} actions={ticketAction}/> :
+                working === "diagnose" || dialog?.pending ? <ChatWait label="Загружаем результат проверки"/> :
+                  diagnosisError && <>
+                    <p className="garage-error" role="alert">{diagnosisError}</p>
+                    <Button type="button" variant="outline" disabled={locked || dialog?.pending}
+                      onClick={() => void act("diagnose")}>Повторить загрузку результата</Button>
+                  </>}
+              {!diagnosis && ticketAction}
+              {!diagnosis && recordingDetails && <dl className="check-explanation">
+                <RecordingQuality quality={recordingDetails.signal_quality}/>
+              </dl>}
+              {resultOpen && selectedRecording?.audio_url && <ChatRecording
+                key={`${vehicleId}:${sessionId}:${selectedRecording.audio_url}`}
+                sessionId={sessionId} audioUrl={selectedRecording.audio_url}/>}
+            </div>
+          </section>}
           <div className="thread-scroll" ref={logPane} tabIndex={0} role="region" aria-label="История сообщений" onScroll={event => {
             const p = event.currentTarget;
             follow.current = p.scrollHeight - p.scrollTop - p.clientHeight < 80;
             setAwayFromLatest(!follow.current);
           }}>
-            <div className="thread-flow" role="log" aria-label="Сообщения диалога">
+            <div className="thread-flow" role="log" aria-label="Сообщения диалога" data-first-send={outgoing?.first || undefined}>
+              {!sessionId &&
+                <p className="empty-thread">{vehicleId ? "Для этой машины пока нет записей." : "В парке пока нет машин для проверки."}</p>}
               {starter && !question && !attachment && !activeResultMode && !outgoing &&
                 !dialog?.messages.some(message => message.kind !== "verdict") && !locked && !dialog?.pending &&
                 <Button variant="outline" className="chat-starter"
@@ -693,9 +743,13 @@ export function Mechanic({ profile, vehicles, active, selection }: {
               {dialog?.messages.map((message, index) => message.kind === "verdict" && diagnosis
                 ? <div key={dialog.dialog_id + ":" + index} className="thread-result">
                     <p>{diagnosisIssue ?? outcome[diagnosis.status].title}</p>
-                    <Button variant="link" onClick={() => document.getElementById("check-result-title")?.focus()}>К результату проверки</Button>
+                    <Button variant="link" onClick={() => {
+                      setResultOpen(true);
+                      requestAnimationFrame(() => document.getElementById("check-result-title")?.focus());
+                    }}>К результату проверки</Button>
                   </div>
-                : <ChatTurn user={message.role === "user"} animate={index >= dialog.messages.length - 2} key={dialog.dialog_id + ":" + index}>
+                : <ChatTurn user={message.role === "user"} animate={index >= firstNewMessage && index !== animatedFirstIndex}
+                  key={dialog.dialog_id + ":" + index}>
                   {message.role === "user" && message.photo_added_at && message.photo_id &&
                     <ChatPhoto profile={profile} dialogId={dialog.dialog_id} id={message.photo_id}
                       addedAt={message.photo_added_at} checkedAt={message.photo_audio_checked_at}
@@ -738,7 +792,7 @@ export function Mechanic({ profile, vehicles, active, selection }: {
                       <small>{entry.quote || entry.text}</small>
                     </Button>)}
                 </ChatTurn>)}
-              {outgoing && <ChatTurn user animate key="outgoing"><p>{outgoing}</p></ChatTurn>}
+              {outgoing && <ChatTurn user animate firstQuestion={outgoing.first} key="outgoing"><p>{outgoing.text}</p></ChatTurn>}
               {(restoring || (busy && working !== "diagnose") || dialog?.pending || reconciling) && !photoRetry &&
                 <ChatWait label={reconciling ? "Проверяю, сохранилось ли действие" : photoStatus ||
                   (restoring ? "Открываю сохранённый чат" : outgoing || dialog?.pending ? "Ищу ответ в руководствах" : "Сохраняю изменения")}/>}
@@ -824,51 +878,45 @@ export function Mechanic({ profile, vehicles, active, selection }: {
                     <option key={value} value={value}>{label}</option>)}
                 </select>
               </label>}
-              <label className="composer-label" htmlFor="question">{attachment ? "Заметка к снимку" : activeResultMode ? "Результат осмотра" : "Вопрос механику"}</label>
-              <Textarea id="question" ref={composer} rows={2}
-                aria-label={attachment ? "Заметка к снимку" : activeResultMode ? "Результат осмотра" : "Вопрос механику"}
-                maxLength={attachment || activeResultMode ? 1000 : 1500}
-                placeholder={attachment ? "Что видно или где сделан снимок…" :
-                  activeResultMode ? "Что вы увидели или измерили?" : "Спросите о двигателе…"} value={question}
-                onChange={e => {
-                  setQuestion(e.target.value);
-                  if (attachment) setAttachment({ ...attachment, id: crypto.randomUUID() });
-                  if (attachment || activeResultMode) setPhotoRetry(undefined);
-                }} disabled={restoring || Boolean((attachment || activeResultMode) && locked)}
-                onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault(); if (!locked && !dialog?.pending) e.currentTarget.form?.requestSubmit();
-                } }}/>
-              <div className="composer-tools">
-                <div className="composer-secondary">
-                  {canAttach && <Button ref={photoTrigger} variant="ghost" size="icon" type="button" className="chat-attach" data-attached={Boolean(attachment)}
-                    aria-label={attachment ? "Заменить фото" : "Добавить фото"}
-                    title={attachment ? "Заменить фото" : "Добавить фото или вставить снимок в поле сообщения"}
-                    disabled={locked || dialog?.pending} onClick={pickPhoto}>
-                    <Icon name="attachment"/><span>{attachment ? "Заменить фото" : "Добавить фото"}</span>
-                  </Button>}
-
-                </div>
-                <div className="composer-send-tools">
-                  {voice.supported && !attachment && !activeResultMode && <Button variant="ghost" size="icon"
-                    type="button" className="chat-voice" data-active={voiceActive || undefined}
-                    aria-label={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
-                    title={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
-                    disabled={!canDictate || voice.phase === "stopping"} onClick={voice.toggle}>
-                    <Icon name={voiceActive ? "stop" : "mic"}/><span>{voiceActive ? "Остановить" : "Диктовка"}</span>
-                  </Button>}
-                  <Button type="submit" className="chat-send"
-                    title={sendLabel} aria-label={sendLabel}
-                    disabled={locked || dialog?.pending || (attachment ? !attachment.origin : !question.trim()) || !sessionId}>
-                    <Icon name="send"/><span>{attachment?.origin === "reference" ? "Отправить для сравнения"
-                      : attachment ? "Отправить фото" : activeResultMode ? "Сохранить" : "Отправить"}</span>
-                  </Button>
-                </div>
+              <div className="composer-bar" data-first-send={outgoing?.first || undefined}>
+                {canAttach && <Button ref={photoTrigger} variant="ghost" size="icon" type="button" className="chat-attach"
+                  data-attached={Boolean(attachment)} aria-label={attachment ? "Заменить фото" : "Добавить фото"}
+                  title={attachment ? "Заменить фото" : "Добавить фото или вставить снимок в поле сообщения"}
+                  disabled={locked || dialog?.pending} onClick={pickPhoto}>
+                  <Icon name="attachment"/>
+                </Button>}
+                <label className="sr-only" htmlFor="question">{attachment ? "Заметка к снимку"
+                  : activeResultMode ? "Результат осмотра" : "Вопрос механику"}</label>
+                <Textarea id="question" ref={composer} rows={1}
+                  maxLength={attachment || activeResultMode ? 1000 : 1500}
+                  placeholder={attachment ? "Заметка к снимку…" :
+                    activeResultMode ? "Опишите результат…" : "Ваш вопрос…"} value={question}
+                  onChange={e => {
+                    setQuestion(e.target.value);
+                    if (attachment) setAttachment({ ...attachment, id: crypto.randomUUID() });
+                    if (attachment || activeResultMode) setPhotoRetry(undefined);
+                  }} disabled={restoring || Boolean((attachment || activeResultMode) && locked)}
+                  onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault(); if (!locked && !dialog?.pending) e.currentTarget.form?.requestSubmit();
+                  } }}/>
+                {voice.supported && !attachment && !activeResultMode && <Button variant="ghost" size="icon"
+                  type="button" className="chat-voice" data-active={voiceActive || undefined}
+                  aria-label={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
+                  title={voiceActive ? "Остановить диктовку" : "Ввести голосом"}
+                  disabled={!canDictate || voice.phase === "stopping"} onClick={voice.toggle}>
+                  <Icon name={voiceActive ? "stop" : "mic"}/>
+                </Button>}
+                <Button type="submit" size="icon" className="chat-send" title={sendLabel} aria-label={sendLabel}
+                  disabled={locked || dialog?.pending || (attachment ? !attachment.origin : !question.trim()) || !sessionId}>
+                  <Icon name={activeResultMode ? "check" : "send"}/>
+                </Button>
               </div>
               {voiceStatus && <p className="chat-voice-status" data-error={Boolean(voice.error)} role="status">{voiceStatus}</p>}
               {photoError && <p className="garage-error" role="alert">{photoError}</p>}
               {photoRetry && <Button variant="outline" type="button" className="chat-photo-add" disabled={locked}
                 onClick={() => void act("photo", { photo: photoRetry, retry: true })}>Повторить действие</Button>}
             </form>
+          </div>
           </div>
         </section>
       </div>

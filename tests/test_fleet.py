@@ -35,3 +35,12 @@ def test_failed_recording_remains_a_gap(fleet):
         assert history["vehicle"]["category"] == "attention"
         assert history["sessions"][0]["session_id"] == "S-0003"
         assert history["sessions"][0]["anomaly_score"] is None
+
+
+def test_optional_audio_url_survives_seed_validation():
+    from app.fleet.seed import Session, read_fleet
+
+    old_check = read_fleet(Path("vendor/neurodvs/data/vehicles.json"))[0].sessions[0].model_dump(mode="json")
+    assert "audio_url" not in old_check
+    with_audio = Session.model_validate({**old_check, "audio_url": "/recordings/example.wav"})
+    assert with_audio.model_dump(mode="json")["audio_url"] == "/recordings/example.wav"

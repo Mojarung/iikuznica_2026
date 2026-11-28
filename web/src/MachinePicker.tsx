@@ -7,16 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 
-type Props = {
-  vehicles: Vehicle[];
-  vehicle?: Vehicle;
-  vehicleId: string;
-  sessionId: string;
-  checks: Pick<Check, "session_id" | "checked_at" | "status">[];
-  locked: boolean;
-  choose: (vehicleId: string, sessionId: string) => void;
-};
-
 const shortDate = new Intl.DateTimeFormat("ru-RU", {
   day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Europe/Moscow",
 });
@@ -24,32 +14,31 @@ const shortTime = new Intl.DateTimeFormat("ru-RU", {
   hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow",
 });
 
-export function MachinePicker({ vehicles, vehicle, vehicleId, sessionId, checks, locked, choose }: Props) {
+export function VehiclePicker({ vehicles, vehicleId, locked, choose }: {
+  vehicles: Vehicle[]; vehicleId: string; locked: boolean; choose: (vehicle: Vehicle) => void;
+}) {
   const [vehicleOpen, setVehicleOpen] = useState(false);
-  const [checkOpen, setCheckOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const vehicleTitle = useRef<HTMLHeadingElement>(null);
   const results = useRef<HTMLUListElement>(null);
   const vehicleTrigger = useRef<HTMLButtonElement>(null);
-  const checkTrigger = useRef<HTMLButtonElement>(null);
   const query = normalize(filter);
   const matches = vehicles.filter(item => !query || vehicleMatchesQuery(item, query));
   const currentIndex = query ? -1 : matches.findIndex(item => item.vehicle_id === vehicleId);
   if (currentIndex > 0) matches.unshift(...matches.splice(currentIndex, 1));
-  const currentCheck = checks.find(check => check.session_id === sessionId);
-  const selectedDate = currentCheck ? new Date(currentCheck.checked_at) : undefined;
-
   function pickVehicle(item: Vehicle) {
-    if (item.vehicle_id !== vehicleId) choose(item.vehicle_id, item.latest?.session_id ?? "");
+    if (item.vehicle_id !== vehicleId) choose(item);
     setVehicleOpen(false);
   }
 
-  return <div className="machine-context">
-    <Dialog open={vehicleOpen} onOpenChange={open => { if (open) setFilter(""); setVehicleOpen(open); }}>
-      <DialogTrigger render={<Button ref={vehicleTrigger} variant="outline" className="machine-trigger"
+  return <Dialog open={vehicleOpen} onOpenChange={open => { if (open) setFilter(""); setVehicleOpen(open); }}>
+      <DialogTrigger render={<Button ref={vehicleTrigger} variant="outline" className="vehicle-trigger"
         disabled={locked || !vehicles.length} aria-label={vehicleId ? "Сменить машину: " + vehicleId : "Выбрать машину"} />}>
-        <span><small>{vehicleId ? "Сменить машину" : "Машина"}</small>{vehicleId ? <VehiclePlate value={vehicleId}/> : <strong>Выбрать машину</strong>}{vehicle && <small>{vehicle.engine_model}</small>}</span>
+        <span className="vehicle-trigger-body">
+          {vehicleId && <span className="vehicle-trigger-label">Текущая машина</span>}
+          {vehicleId ? <VehiclePlate key={vehicleId} value={vehicleId}/> : <strong>Выбрать машину</strong>}
+        </span>
         <Icon name="down"/>
       </DialogTrigger>
       <DialogContent className="picker-dialog" initialFocus={interaction => interaction === "touch" ? vehicleTitle.current : search.current}
@@ -80,18 +69,27 @@ export function MachinePicker({ vehicles, vehicle, vehicleId, sessionId, checks,
         </ul> : <div className="picker-empty"><p role="status" className="muted">По этому запросу машины не найдены.</p>
           <Button variant="outline" onClick={() => { setFilter(""); search.current?.focus(); }}>Показать все машины</Button></div>}
       </DialogContent>
-    </Dialog>
-    <Dialog open={checkOpen} onOpenChange={setCheckOpen}>
+    </Dialog>;
+}
+
+export function CheckPicker({ vehicle, vehicleId, sessionId, checks, locked, choose }: {
+  vehicle?: Vehicle; vehicleId: string; sessionId: string; locked: boolean;
+  checks: Pick<Check, "session_id" | "checked_at" | "status">[]; choose: (sessionId: string) => void;
+}) {
+  const [checkOpen, setCheckOpen] = useState(false);
+  const checkTrigger = useRef<HTMLButtonElement>(null);
+  const currentCheck = checks.find(check => check.session_id === sessionId);
+  const selectedDate = currentCheck ? new Date(currentCheck.checked_at) : undefined;
+
+  return <Dialog open={checkOpen} onOpenChange={setCheckOpen}>
       <DialogTrigger render={<Button ref={checkTrigger} variant="outline" className="machine-trigger"
         disabled={locked || !checks.length}
         aria-label={"Дата проверки" + (currentCheck ? ": " + checkDate(currentCheck.checked_at) + ", " + sessionId : "")} />}>
-        <span>
-          <small>Выбрать дату</small>
-          {selectedDate && currentCheck ? <time dateTime={currentCheck.checked_at}>
-            <strong>{shortDate.format(selectedDate)}</strong>
-            <small>{shortTime.format(selectedDate)} МСК</small>
-          </time> : <strong>{sessionId || "Нет записей"}</strong>}
-        </span>
+        <Icon name="calendar"/>
+        {selectedDate && currentCheck ? <time className="machine-trigger-value" dateTime={currentCheck.checked_at}>
+          <strong>{shortDate.format(selectedDate)}</strong>
+          <small>{shortTime.format(selectedDate)} МСК</small>
+        </time> : <strong>{sessionId || "Нет записей"}</strong>}
         <Icon name="down"/>
       </DialogTrigger>
       <DialogContent className="picker-dialog" finalFocus={checkTrigger}>
@@ -105,7 +103,7 @@ export function MachinePicker({ vehicles, vehicle, vehicleId, sessionId, checks,
           {checks.map(check => <li key={check.session_id}>
             <Button variant="ghost" className="picker-row" aria-current={check.session_id === sessionId || undefined}
               onClick={() => {
-                if (check.session_id !== sessionId) choose(vehicleId, check.session_id);
+                if (check.session_id !== sessionId) choose(check.session_id);
                 setCheckOpen(false);
               }}>
               <span><strong>{checkDate(check.checked_at)}</strong><small>{outcome[check.status].title} · {check.session_id}</small></span>
@@ -114,6 +112,5 @@ export function MachinePicker({ vehicles, vehicle, vehicleId, sessionId, checks,
           </li>)}
         </ul>
       </DialogContent>
-    </Dialog>
-  </div>;
+    </Dialog>;
 }

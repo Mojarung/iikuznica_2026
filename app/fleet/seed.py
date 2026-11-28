@@ -1,13 +1,14 @@
 from pathlib import Path
 
 from psycopg.types.json import Jsonb
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 from app.integrations.ml import Diagnosis
 
 
 class Session(Diagnosis):
     checked_at: AwareDatetime
+    audio_url: str | None = Field(default=None, max_length=2048, exclude_if=lambda value: value is None)
 
 
 class Vehicle(BaseModel):

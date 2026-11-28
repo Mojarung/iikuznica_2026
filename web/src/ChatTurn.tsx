@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 
-export function ChatTurn({ user, animate, children }: { user: boolean; animate: boolean; children: ReactNode }) {
-  return <article className={user ? "turn turn-user" : "turn turn-mechanic"} data-arrive={animate || undefined}>
+export function ChatTurn({ user, animate, firstQuestion, children }: {
+  user: boolean; animate: boolean; firstQuestion?: boolean; children: ReactNode;
+}) {
+  return <article className={user ? "turn turn-user" : "turn turn-mechanic"}
+    data-arrive={animate || undefined} data-first-question={firstQuestion || undefined}>
     {!user && <div className="turn-byline">Цифровой механик</div>}
     {children}
   </article>;
