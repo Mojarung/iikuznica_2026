@@ -374,3 +374,38 @@ def test_reader_preserves_original_question_in_synthesis_review_and_recovery():
         )
     assert answer is None
     assert shapes == ["answer", "review", "recovery"]
+
+
+@pytest.mark.parametrize("value", ["22,5", "22.5"])
+def test_reader_rejects_a_detached_decimal_even_when_the_quote_skips_one_label(value):
+    engine = "ЯМЗ-536"
+    question = "Каков объём системы охлаждения без радиатора?"
+    text = ("Заправочные объёмы, л:\n- система смазки двигателя\n- система охлаждения (без\n"
+            f"заправочного объёма радиатора)\n{value}")
+    hit = {"source_id": "table", "engine_scope": [engine], "text": text}
+    for cited, claim in [(value, value), ("22", "22")]:
+        selection = GroundedAnswer(answer=f"Объём системы охлаждения без радиатора — {claim} л.",
+                                   passages=[{"fragment": 1, "quote": f"заправочного объёма радиатора)\n{cited}"}])
+        assert ground_answer(engine, question, [hit], selection) is None
+    spans = Selection(citations=[{"fragment": 1, "first": 3, "last": 5}])
+    assert render_selection(engine, question, [hit], spans) is None
+
+
+def test_reader_keeps_an_independent_citation_when_another_has_an_unbound_value():
+    engine = "ЯМЗ-536"
+    question = "Какое давление масла в прогретом двигателе?"
+    pressure = "Давление масла в прогретом двигателе — 400–635 кПа."
+    unbound = "- Объём системы смазки\n- Объём системы охлаждения\n22,5"
+    text = f"{pressure}\n{unbound}"
+    hit = {"source_id": "table", "engine_scope": [engine], "text": text}
+    selection = GroundedAnswer(answer=pressure, passages=[
+        {"fragment": 1, "quote": unbound},
+        {"fragment": 1, "quote": pressure},
+    ])
+    spans = Selection(citations=[{"fragment": 1, "first": 2, "last": 4},
+                                  {"fragment": 1, "first": 1, "last": 1}])
+    for reply in (ground_answer(engine, question, [hit], selection),
+                  render_selection(engine, question, [hit], spans)):
+        proof, = reply["evidence"]
+        assert proof["source_id"] == hit["source_id"]
+        assert proof["quote"] == pressure

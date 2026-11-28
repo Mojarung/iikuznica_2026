@@ -22,6 +22,41 @@ GEAR = re.compile(r"\b(перв|втор|трет|четверт|пят|шест
 IDLING = re.compile(r"\bхолост\w*\s+(?:ход\w*|оборот\w*)", re.I)
 TORQUE_INTRO = re.compile(r"\b(?:затяжк\w*\s+)?моментом\s*$", re.I)
 TORQUE_VALUE = re.compile(r"\s*(?:М\w*\s*=\s*)?\d[^\r\n]{0,50}?\b(?:Н|кгс)\s*[·⋅.\s]?\s*м\b", re.I)
+DECIMAL_CELL = re.compile(r"[+−-]?\d+[.,]\d+")
+
+
+def has_unbound_decimal_cell(hit, quote):
+    """A lone value cannot identify which of several table labels it belongs to."""
+    if hit.get("verified"):
+        return False
+    text = hit["text"]
+    quoted_start = text.find(quote)
+    if quoted_start < 0:
+        return False
+    quoted_end = quoted_start + len(quote)
+    lines = text.splitlines(keepends=True)
+    labels = 0
+    continuation = False
+    offset = 0
+    for index, raw_line in enumerate(lines):
+        line = raw_line.strip()
+        start = offset + len(raw_line) - len(raw_line.lstrip())
+        offset += len(raw_line)
+        if start >= quoted_end:
+            return False
+        if DECIMAL_CELL.fullmatch(line):
+            if (labels >= 2 and quoted_start < start + len(line)
+                    and (index == len(lines) - 1 or not DECIMAL_CELL.fullmatch(lines[index + 1].strip()))):
+                return True
+            labels = 0
+        elif line.startswith(("- ", "– ", "— ", "• ")):
+            labels = labels + 1 if any(ch.isalpha() for ch in line) and not any(ch.isdecimal() for ch in line) else 0
+            continuation = line.count("(") > line.count(")")
+        elif continuation and line and not any(ch.isdecimal() for ch in line):
+            continuation = line.count("(") >= line.count(")")
+        else:
+            labels = 0
+    return False
 
 
 def quote_text(quotes):
@@ -110,6 +145,8 @@ def render_selection(engine, question, fragments, selection):
         quote = "\n".join(lines[span.first - 1:last]).strip()
         if not quote or len(quote) > 1400 or engine not in hit["engine_scope"]:
             return None
+        if has_unbound_decimal_cell(hit, quote):
+            continue
         if not figure_legend_matches(question, quote, hit["text"]):
             return None
         manual = MANUALS.get(hit.get("manual_id"))
@@ -126,6 +163,8 @@ def render_selection(engine, question, fragments, selection):
             first, last = min(first, span.first), max(previous_last, last)
             previous["quoted_lines"] = [first, last]
             previous["quote"] = "\n".join(lines[first - 1:last]).strip()
+            if has_unbound_decimal_cell(hit, previous["quote"]):
+                return None
         if quote not in quotes:
             quotes.append(quote)
     if not evidence or not supports_requested_property({"answer_text": " ".join(quotes)}, question):
@@ -448,15 +487,21 @@ def ground_answer(engine, question, fragments, selection, *, support=None):
             not manual or applicable_engines(manual, quote, hit["pdf_page"]) != [engine]
         ):
             return None
+        if has_unbound_decimal_cell(hit, quote):
+            continue
         exact_quotes.append(quote)
         previous = evidence.get(hit["source_id"])
         if previous:
             # The viewer highlights one source per ID. Preserve a contiguous, verifiable extent.
             a, b = hit["text"].index(previous["quote"]), hit["text"].index(quote)
             quote = hit["text"][min(a,b):max(a+len(previous["quote"]), b+len(quote))]
+            if has_unbound_decimal_cell(hit, quote):
+                return None
         evidence[hit["source_id"]] = hit | {"quote": quote}
     # Viewer highlights may span the gap between citations. Unselected intervening
     # text must never license an extra number, material grade or requested property.
+    if not exact_quotes:
+        return None
     quotes = " ".join(exact_quotes)
     if (set(GEAR.findall(selection.answer.casefold().replace("ё", "е")))
             - set(GEAR.findall(quotes.casefold().replace("ё", "е")))):
